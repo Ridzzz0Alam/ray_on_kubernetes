@@ -18,6 +18,9 @@ REQUIRED = {
     "RKP_IMAGE",
     "RAY_GPU_IMAGE",
     "RKP_GPU_IMAGE",
+    "K3S_VERSION",
+    "NVIDIA_DEVICE_PLUGIN_VERSION",
+    "UV_VERSION",
 }
 
 
@@ -44,15 +47,19 @@ def test_no_floating_versions() -> None:
 
 def test_semver_pins_are_exact() -> None:
     v = load_versions()
-    for key in ("KIND_VERSION", "KUBECTL_VERSION", "HELM_VERSION"):
+    for key in ("KIND_VERSION", "KUBECTL_VERSION", "HELM_VERSION", "NVIDIA_DEVICE_PLUGIN_VERSION"):
         assert re.fullmatch(r"v\d+\.\d+\.\d+", v[key]), f"{key}={v[key]}"
     for key in (
         "KUBERAY_CHART_VERSION",
         "PROMETHEUS_CHART_VERSION",
         "GRAFANA_CHART_VERSION",
         "RAY_VERSION",
+        "UV_VERSION",
     ):
         assert re.fullmatch(r"\d+\.\d+\.\d+", v[key]), f"{key}={v[key]}"
+    assert re.fullmatch(r"v\d+\.\d+\.\d+\+k3s\d+", v["K3S_VERSION"])
+    # k3s is the cloud node's Kubernetes: same minor as the kubectl we install.
+    assert v["K3S_VERSION"].rsplit(".", 1)[0] == v["KUBECTL_VERSION"].rsplit(".", 1)[0]
 
 
 def test_node_image_is_digest_pinned() -> None:

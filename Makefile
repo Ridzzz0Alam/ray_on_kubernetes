@@ -3,7 +3,8 @@ SHELL := /bin/bash
 
 include infra/versions.env
 CLUSTER     := rkp
-KUBECTX     := kind-$(CLUSTER)
+# Override with KUBECTX=default on the cloud GPU node (k3s).
+KUBECTX     ?= kind-$(CLUSTER)
 KUBERAY_REPO := https://ray-project.github.io/kuberay-helm/
 TEAMS       := team-a team-b
 PROFILE     ?= tiny
@@ -15,7 +16,7 @@ METRICS_PORT := 9108
 # queried on every make call. The API's metrics listener binds it so Prometheus can scrape the host.
 KIND_GATEWAY = $(shell docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -1)
 
-.PHONY: help tools sync lint fmt test test-k8s check diagrams up down image image-gpu load hello teams keys api data monitoring monitoring-down grafana gpu-sim
+.PHONY: help tools sync lint fmt test test-k8s check diagrams up operator down image image-gpu load hello teams keys api data monitoring monitoring-down grafana gpu-sim
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -49,12 +50,15 @@ up: ## Create the kind cluster + KubeRay operator (idempotent)
 	@mkdir -p .shared
 	@kind get clusters 2>/dev/null | grep -qx $(CLUSTER) || \
 		kind create cluster --config infra/kind/cluster.yaml --image $(KIND_NODE_IMAGE) --wait 120s
+	$(MAKE) --no-print-directory operator
+	@if docker image inspect $(RKP_IMAGE) >/dev/null 2>&1; then $(MAKE) --no-print-directory load; \
+	else echo "note: $(RKP_IMAGE) not built yet; run 'make image'"; fi
+
+operator: ## Install the pinned KubeRay operator into the current cluster (KUBECTX)
 	helm upgrade --install kuberay-operator kuberay-operator \
 		--repo $(KUBERAY_REPO) --version $(KUBERAY_CHART_VERSION) \
 		--kube-context $(KUBECTX) -n kuberay-system --create-namespace \
 		-f infra/helm/kuberay-operator-values.yaml --wait --timeout 5m
-	@if docker image inspect $(RKP_IMAGE) >/dev/null 2>&1; then $(MAKE) --no-print-directory load; \
-	else echo "note: $(RKP_IMAGE) not built yet; run 'make image'"; fi
 
 down: ## Delete the kind cluster (and everything in it)
 	kind delete cluster --name $(CLUSTER)

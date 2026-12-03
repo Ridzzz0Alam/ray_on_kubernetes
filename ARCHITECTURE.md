@@ -161,7 +161,9 @@ Turn monitoring off when you don't need it (`make monitoring-down`).
   `train.py --gpu` sets `ScalingConfig(use_gpu=True)` and `{"CPU": 1, "GPU": 1}` per worker, so Ray Train puts
   the model and batches on CUDA and uses NCCL. Admission, queueing and pending reasons work the same as with
   `sim`.
-- **Cloud (optional, not done):** the same job on a short-lived cloud GPU node, created and deleted by script.
+- **Cloud (optional, scripted, not run yet):** one AWS g4dn.xlarge (1x T4) running single-node k3s with NVIDIA as
+  the default container runtime and the NVIDIA device plugin. `scripts/cloud/up.sh` / `bootstrap.sh` /
+  `down.sh`, runbook in `docs/demos/cloud-gpu.md`. Single-node like kind, so the hostPath mounts are unchanged.
   Needs owner approval at the time (AGENTS.md §4).
 
 ## 8. Observability

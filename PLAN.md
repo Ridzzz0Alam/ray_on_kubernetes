@@ -138,6 +138,7 @@ Done before Phase 5 because Phase 7's dashboard needs this demo's data.
 - [x] (Optional) The node extended resource `example.com/gpu`, so quotas limit "GPUs" per team
 - [ ] (Optional, **not done**: about $2–5, owner approval required at the time) Same job on a short-lived cloud GPU node, with teardown in the same session
   - [x] Local prep (no cloud resources): `RKP_GPU=sim|nvidia` switch, `make image-gpu` (CUDA 13), `train.py --gpu`
+  - [x] Cloud scripts written, not run: `scripts/cloud/{up,bootstrap,ssh,down}.sh`, runbook `docs/demos/cloud-gpu.md`
 
 **Acceptance**
 - [x] A sim_gpu job stays Pending until GPU-sim capacity frees up, and CPU jobs aren't blocked by it
@@ -232,3 +233,6 @@ production follow-ups in ARCHITECTURE.md §9.
 | 2026-12-03 | One process-wide `RKP_GPU=sim\|nvidia` switch (default `sim`) picks a `GpuKind`: K8s resource, `ray start` params, worker group name, image. `make teams` uses the same variable for the quota | The GPU type is fixed per cluster, so one setting is enough and keeps the quota, the pods and the image consistent. `sim` stays the default, so kind behaves exactly as before |
 | 2026-12-03 | GPU image = `rayproject/ray:2.59.0-py312-cu130` + torch 2.15.0 from PyPI (`rkp-ray:2.59.0-1-cu130`), a separate `make image-gpu` | torch 2.15 only ships CUDA 13 wheels (PyPI default: CUDA 13.2; download.pytorch.org: cu132, cu134). The CUDA base image sets the NVIDIA container env. ~7 GB, so it's built on the GPU machine, not kind-loaded on the laptop |
 | 2026-12-03 | `train.py --gpu` keeps the all-reduced stats tensor on the worker's device | NCCL only reduces CUDA tensors; a CPU tensor fails on the first epoch |
+| 2026-12-03 | Cloud GPU = one g4dn.xlarge with single-node k3s (NVIDIA as the default runtime), not EKS. hostPath kept, no PVC | One instance is one thing to delete, with no EKS control-plane fee or node-group setup. Single-node like kind, so the platform runs unchanged. `--default-runtime nvidia` means the manifests need no `runtimeClassName` |
+| 2026-12-03 | The instance powers off after 4 h (user data `shutdown -h`) with shutdown behaviour = terminate. `down.sh` finds everything by tag/name and fails unless nothing is left | A cost backstop if a session is abandoned, on top of the $5 budget alert. Tag-based teardown also cleans up after a half-finished `up.sh` |
+| 2026-12-03 | The bootstrap checks the NVIDIA driver is >= 580 and ends with a smoke pod (torch sees the T4, arch list, a GPU matmul) | torch 2.15 is CUDA 13 only. A too-old driver, or a wheel without sm_75, fails in 1 minute instead of inside a Ray job |
