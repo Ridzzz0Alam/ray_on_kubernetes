@@ -6,6 +6,30 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-03: plan for the cloud GPU run, Saturday 2026-12-05
+
+**Plan:** retry the cloud GPU run on **Saturday 2026-12-05, starting about 07:00 CET** (window 06:00–09:00).
+Plan for ~3 h in total: up to 2 h waiting for capacity (free), then bootstrap ~20 min, the job(s) ~30 min, teardown ~5 min.
+
+**Why that time:** AWS publishes no capacity forecasts, so this is a judgement, not data. GPU demand in Frankfurt
+follows European working hours, and US demand is winding down (Friday night on the US West Coast). Weekend mornings
+are about as quiet as it gets. On Thursday at 10:30 CET (a weekday working morning) every type scored 1/10 in every AZ.
+
+**Steps (owner's go-ahead was given for this run)**
+1. `aws login` (or `export AWS_PROFILE=rkp-gpu && aws sso login` if the Identity Center user exists by then).
+2. Quota check (`L-DB2E81BA` must be 4) and `scripts/cloud/capacity.sh`: any AZ >= 5 is a good sign.
+3. `(CONFIRM=yes RETRY_MINUTES=120 scripts/cloud/up.sh || scripts/cloud/down.sh)`, unpiped.
+4. Once up: `docs/demos/cloud-gpu.md` (bootstrap → smoke pod → tiny job, optional DistilBERT), saving outputs to
+   `docs/screenshots/phase-8/`.
+5. `scripts/cloud/down.sh` must end with "clean". Then record the numbers in PLAN.md, README, ARTICLE.md and here.
+
+**If still no capacity by ~09:00:** the options are g5.xlarge (A10G, $1.26/h; it would trip the $5 budget alert),
+Sunday morning, or writing the GPU run up as a documented next step (scripts and runbook are ready and reviewed).
+
+**New:** `scripts/cloud/capacity.sh`, a read-only Spot placement score check per AZ, now in the runbook.
+
+---
+
 ## 2026-12-03 (later): cloud GPU launch attempted, no capacity; stopped, account clean
 
 **Done**
