@@ -48,7 +48,7 @@ if [[ -n "$vols" ]]; then
 fi
 if [[ -n "$(key_pair)" ]]; then
     echo "== deleting key pair $NAME"
-    aws ec2 delete-key-pair --key-name "$NAME"
+    aws ec2 delete-key-pair --key-name "$NAME" >/dev/null
 fi
 rm -f "$KEY_FILE"
 

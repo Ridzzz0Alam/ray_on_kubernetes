@@ -48,7 +48,7 @@ echo "== security group (SSH from this IP only)"
 my_ip=$(curl -fsS https://checkip.amazonaws.com)
 vpc=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)
 sg=$(aws ec2 create-security-group --group-name "$NAME" --vpc-id "$vpc" \
-    --description "rkp cloud GPU run: SSH from the owner's IP" \
+    --description "rkp cloud GPU run: SSH from the owner IP only" \
     --tag-specifications "$(tags security-group)" --query GroupId --output text)
 aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 \
     --cidr "$my_ip/32" >/dev/null
