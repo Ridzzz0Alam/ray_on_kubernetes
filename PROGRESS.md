@@ -6,6 +6,28 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-03 (later): cloud GPU launch attempted, no capacity; stopped, account clean
+
+**Done**
+- Tried to launch at the owner's go-ahead (CLI still signed in as root; the Identity Center user isn't set up yet).
+  `InsufficientInstanceCapacity` for **g4dn.xlarge** and then **g6.xlarge** in all three eu-central-1 AZs.
+- `up.sh` fixes: AWS rejects apostrophes in security group descriptions; new `INSTANCE_TYPES` list
+  (g4dn.xlarge, then g6.xlarge) and a `RETRY_MINUTES` window (every `RETRY_EVERY`=10 min), because capacity comes and goes.
+- A 2-hour retry loop ran for a while with no luck, and the owner stopped it. `down.sh` ended with "clean":
+  no instances, security group, volumes or key pair. Nothing was ever billed: no instance started.
+
+**State:** nothing on AWS, the kind cluster is down, all committed.
+
+**Next step:** retry, ideally early morning or at the weekend:
+`(CONFIRM=yes RETRY_MINUTES=120 scripts/cloud/up.sh || scripts/cloud/down.sh)`, then `docs/demos/cloud-gpu.md`.
+g5.xlarge (A10G, $1.26/h) is a pricier fallback the owner didn't pick. Prices: g4dn $0.66/h, g6 $1.01/h.
+
+**Gotchas:** pipe `up.sh` through nothing (no `| sed`), or the per-attempt log is buffered until it ends. Don't
+`pkill -f cloud/up.sh` from a shell whose own command line contains that string: it kills itself first.
+AWS's capacity error always claims the *other* AZs have capacity; it's boilerplate.
+
+---
+
 ## 2026-12-03: GPU quota granted; real-GPU code + cloud scripts ready, nothing run on AWS
 
 **Done**
