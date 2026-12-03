@@ -6,6 +6,32 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-03: GPU quota granted; real-GPU code + cloud scripts ready, nothing run on AWS
+
+**Done**
+- AWS granted the appeal: `L-DB2E81BA` (G and VT on-demand) = **4.0 vCPUs** in eu-central-1, case closed 2026-11-29.
+- `RKP_GPU=sim|nvidia` (default `sim`): one switch for the K8s GPU resource, Ray's start params, the worker group
+  name and the image. `make image-gpu` (Ray `cu130` base + torch 2.15 from PyPI, CUDA 13), `train.py --gpu`
+  (`use_gpu=True`, stats tensor on the device for NCCL), `make teams RKP_GPU=nvidia` quotas `nvidia.com/gpu`.
+- Kind regression, all passing: CPU image rebuilt (still `torch 2.15.0+cpu`), 2-epoch tiny job SUCCEEDED in 221s,
+  accuracy 0.853 (same as recorded). Epochs took 55s/58s vs 34s/35s recorded, most likely load right after the image
+  build; the CPU code path didn't change. The sim-GPU e2e test passed. 112 unit tests.
+- Cloud scripts (**not run**): `scripts/cloud/up.sh` (key pair + SG for SSH from my IP + g4dn.xlarge, auto-terminates
+  after 4 h), `bootstrap.sh` (k3s v1.37.2+k3s1 with NVIDIA default runtime, device plugin v0.20.2, KubeRay, CUDA image,
+  data, teams, GPU smoke pod), `ssh.sh`, `down.sh` (tag-based, ends with a "clean" check). Runbook:
+  `docs/demos/cloud-gpu.md`. Makefile: `operator` split out of `up`, `KUBECTX` overridable.
+
+**State:** committed. The kind cluster is down. Nothing exists on AWS (checked: no instances in eu-central-1).
+
+**Next step:** the cloud session, with the owner's go-ahead: follow `docs/demos/cloud-gpu.md`, then `down.sh`.
+
+**Gotchas:** the scripts are untested against AWS. Likely first-run snags: the DLAMI driver version (bootstrap
+checks >= 580), docker group membership on first login (bootstrap re-execs under `sg docker`), and g4dn capacity
+(up.sh tries each AZ). `aws` is signed in as the root user: an IAM Identity Center user + root MFA would be
+better. `helm repo update kuberay` was needed locally because the repo's cached index was missing.
+
+---
+
 ## 2026-11-28: cloud GPU quota denied, appeal sent; waiting
 
 **Done**
