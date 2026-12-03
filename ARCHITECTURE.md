@@ -154,8 +154,15 @@ Turn monitoring off when you don't need it (`make monitoring-down`).
   both jobs are admitted and the scheduler keeps the second gpu-sim pod `Pending: Insufficient example.com/gpu`.
   KubeRay waits for every pod before submitting, so the job stays PENDING, and the reconciler shows the scheduler's
   reason in the job message. CPU jobs are unaffected. Demo: `docs/demos/gpu-awareness.md`.
-- **Cloud (optional, not done):** the same job with `nvidia.com/gpu` and Ray's `GPU` resource on a short-lived GPU
-  node pool, created and deleted by script. Needs owner approval at the time (AGENTS.md §4).
+- **Real GPUs (`RKP_GPU=nvidia`):** one switch, read by the API and by `make teams`, picks the `GpuKind`
+  (`platform_api/models.py`). With `nvidia`, GPU worker pods request `nvidia.com/gpu: 1` (counted by the quota as
+  `requests.nvidia.com/gpu`), the worker group is called `gpu` and starts Ray with `--num-gpus 1`, and every pod
+  runs the CUDA image `RKP_GPU_IMAGE` (`make image-gpu`: Ray's `cu130` base + torch 2.15 from PyPI, CUDA 13).
+  `train.py --gpu` sets `ScalingConfig(use_gpu=True)` and `{"CPU": 1, "GPU": 1}` per worker, so Ray Train puts
+  the model and batches on CUDA and uses NCCL. Admission, queueing and pending reasons work the same as with
+  `sim`.
+- **Cloud (optional, not done):** the same job on a short-lived cloud GPU node, created and deleted by script.
+  Needs owner approval at the time (AGENTS.md §4).
 
 ## 8. Observability
 

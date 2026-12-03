@@ -1,4 +1,5 @@
-"""Simulated GPUs (fake K8s): gpu-sim worker group, GPU quota admission, pending reasons."""
+"""GPUs (fake K8s): simulated gpu-sim and real nvidia worker groups, GPU quota admission,
+pending reasons."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import pytest
 from kubernetes.utils import parse_quantity
 
 from platform_api.manifests import build_rayjob, job_requests
-from platform_api.models import JobSpec, Resources, memory_mib
+from platform_api.models import GPU_KINDS, JobSpec, Resources, memory_mib
 from platform_api.reconciler import reconcile_once
 from tests.conftest import KEY_A, KEY_B, Platform
 
@@ -21,8 +22,8 @@ CPU_JOB = {**GPU_JOB, "workers": 1, "gpus": 0}
 QUOTA = Resources(cpu_m=2000, mem_mib=4096, gpu=1)
 
 
-def groups(spec: JobSpec) -> dict[str, dict]:
-    rj = build_rayjob("abc", "team-a", spec, image="i", ray_version="2.59.0")
+def groups(spec: JobSpec, mode: str = "sim") -> dict[str, dict]:
+    rj = build_rayjob("abc", "team-a", spec, image="i", ray_version="2.59.0", gpu=GPU_KINDS[mode])
     return {g["groupName"]: g for g in rj["spec"]["rayClusterSpec"]["workerGroupSpecs"]}
 
 
@@ -33,6 +34,21 @@ def test_gpu_job_gets_a_gpu_sim_group_holding_one_gpu_each() -> None:
     assert params == {"num-cpus": "1", "resources": '"{\\"sim_gpu\\": 1}"'}
     res = g["gpu-sim"]["template"]["spec"]["containers"][0]["resources"]
     assert res["requests"]["example.com/gpu"] == res["limits"]["example.com/gpu"] == "1"
+
+
+def test_nvidia_gpu_job_requests_nvidia_gpu_and_ray_gpus() -> None:
+    g = groups(JobSpec(**GPU_JOB), "nvidia")
+    assert set(g) == {"gpu"}
+    # Ray's own GPU resource (so ScalingConfig(use_gpu=True) can place there), no sim_gpu.
+    assert g["gpu"]["rayStartParams"] == {"num-cpus": "1", "num-gpus": "1"}
+    res = g["gpu"]["template"]["spec"]["containers"][0]["resources"]
+    assert res["requests"]["nvidia.com/gpu"] == res["limits"]["nvidia.com/gpu"] == "1"
+    assert "example.com/gpu" not in res["requests"]
+
+
+def test_nvidia_gpu_group_keeps_the_jobs_custom_resources() -> None:
+    g = groups(JobSpec(**{**GPU_JOB, "resources": {"big_mem": 1}}), "nvidia")
+    assert g["gpu"]["rayStartParams"]["resources"] == '"{\\"big_mem\\": 1}"'
 
 
 def test_mixed_job_keeps_gpus_off_the_cpu_group() -> None:

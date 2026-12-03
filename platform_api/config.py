@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+from platform_api.models import GPU
+
 ROOT = Path(__file__).resolve().parents[1]
 _TEAM = re.compile(r"[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?")  # must be a valid namespace name
 
@@ -59,7 +61,7 @@ class Settings:
         return cls(
             api_keys=load_api_keys(keys_file),
             db_path=Path(os.environ.get("RKP_DB", ROOT / ".rkp" / "registry.db")),
-            image=os.environ.get("RKP_IMAGE", versions["RKP_IMAGE"]),
+            image=os.environ.get("RKP_IMAGE", versions[GPU.image_key]),
             ray_version=versions["RAY_VERSION"],
             kube_context=os.environ.get("RKP_KUBE_CONTEXT", "kind-rkp") or None,
             reconcile_interval=float(os.environ.get("RKP_RECONCILE_INTERVAL", "5")),

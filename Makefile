@@ -15,7 +15,7 @@ METRICS_PORT := 9108
 # queried on every make call. The API's metrics listener binds it so Prometheus can scrape the host.
 KIND_GATEWAY = $(shell docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -1)
 
-.PHONY: help tools sync lint fmt test test-k8s check diagrams up down image load hello teams keys api data monitoring monitoring-down grafana gpu-sim
+.PHONY: help tools sync lint fmt test test-k8s check diagrams up down image image-gpu load hello teams keys api data monitoring monitoring-down grafana gpu-sim
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -63,6 +63,9 @@ image: ## Build the Ray runtime image; kind-load it if the cluster is up
 	docker build --build-arg RAY_IMAGE=$(RAY_IMAGE) -t $(RKP_IMAGE) docker/
 	@if kind get clusters 2>/dev/null | grep -qx $(CLUSTER); then $(MAKE) --no-print-directory load; fi
 
+image-gpu: ## Build the CUDA variant of the Ray image (for a real GPU node; ~7 GB, not for kind)
+	docker build --build-arg RAY_IMAGE=$(RAY_GPU_IMAGE) --build-arg TORCH_INDEX= -t $(RKP_GPU_IMAGE) docker/
+
 load: ## Side-load the Ray runtime image into kind
 	kind load docker-image $(RKP_IMAGE) --name $(CLUSTER)
 
@@ -71,10 +74,15 @@ hello: ## Phase 1 smoke test: run the hello RayJob and wait for SUCCEEDED
 	kubectl --context $(KUBECTX) wait rayjob/hello --for=jsonpath='{.status.jobStatus}'=SUCCEEDED --timeout=10m
 	kubectl --context $(KUBECTX) logs -l job-name=hello --tail=20
 
-teams: ## Team namespaces + quotas + LimitRanges + API RBAC, and their checkpoint dirs
+# sim (kind) or nvidia (a real GPU node with the NVIDIA device plugin). The API reads the same variable.
+RKP_GPU ?= sim
+teams: ## Team namespaces + quotas + LimitRanges + API RBAC, and their checkpoint dirs (RKP_GPU=sim|nvidia)
 	mkdir -p .shared/data $(addprefix .shared/checkpoints/,$(TEAMS))
-	kubectl --context $(KUBECTX) apply -f infra/k8s/teams/
-	$(MAKE) --no-print-directory gpu-sim
+	kubectl --context $(KUBECTX) apply -f infra/k8s/teams/namespaces.yaml -f infra/k8s/teams/rbac.yaml
+	@# The quotas are written for the simulated GPU; a real node counts nvidia.com/gpu instead.
+	sed $(if $(filter nvidia,$(RKP_GPU)),'s|example\.com/gpu|nvidia.com/gpu|',-n p) infra/k8s/teams/quotas.yaml \
+		| kubectl --context $(KUBECTX) apply -f -
+	$(if $(filter sim,$(RKP_GPU)),$(MAKE) --no-print-directory gpu-sim)
 
 SIM_GPUS ?= 1
 gpu-sim: ## Advertise SIM_GPUS fake GPUs (extended resource example.com/gpu) on the kind node

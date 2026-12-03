@@ -137,6 +137,7 @@ Done before Phase 5 because Phase 7's dashboard needs this demo's data.
 - [x] Ray custom resource `{"sim_gpu": 1}` on a dedicated worker group, requested by the job with `resources_per_worker`
 - [x] (Optional) The node extended resource `example.com/gpu`, so quotas limit "GPUs" per team
 - [ ] (Optional, **not done**: about $2–5, owner approval required at the time) Same job on a short-lived cloud GPU node, with teardown in the same session
+  - [x] Local prep (no cloud resources): `RKP_GPU=sim|nvidia` switch, `make image-gpu` (CUDA 13), `train.py --gpu`
 
 **Acceptance**
 - [x] A sim_gpu job stays Pending until GPU-sim capacity frees up, and CPU jobs aren't blocked by it
@@ -228,3 +229,6 @@ production follow-ups in ARCHITECTURE.md §9.
 | 2026-11-25 | Admission also counts terminating pods of finished jobs and deleted services, using Kubernetes' own pod quota rule | Closes the quota hand-over gap: the API freed a job's quota when its RayJob was deleted, and the next job's pods were refused by the ResourceQuota (`exceeded quota … used 4040Mi, limited 4Gi`) until the old pods were gone. Counting actual pod requests (one pod list per team) beats a fixed delay. Side effect: a service created right after its training job finishes gets 409 "retry in a few seconds" for that moment instead of pods held back by the quota |
 | 2026-11-27 | `rkp serve create` retries only the 409 that says "retry in a few seconds", for up to 120s | That 409 clears on its own once a finished job's pods are gone. Other 409s (job not SUCCEEDED, name taken, quota held by running work) and 422s need the user to act, so the CLI fails at once on those |
 | 2026-11-27 | Screenshots via headless Chrome driven over the DevTools protocol (a small Node script), cropped the same way | The connected Chrome extension couldn't reach the laptop's localhost, there's no PIL or ImageMagick, and Chrome's `--screenshot` flag fires before the Ray dashboard renders |
+| 2026-12-03 | One process-wide `RKP_GPU=sim\|nvidia` switch (default `sim`) picks a `GpuKind`: K8s resource, `ray start` params, worker group name, image. `make teams` uses the same variable for the quota | The GPU type is fixed per cluster, so one setting is enough and keeps the quota, the pods and the image consistent. `sim` stays the default, so kind behaves exactly as before |
+| 2026-12-03 | GPU image = `rayproject/ray:2.59.0-py312-cu130` + torch 2.15.0 from PyPI (`rkp-ray:2.59.0-1-cu130`), a separate `make image-gpu` | torch 2.15 only ships CUDA 13 wheels (PyPI default: CUDA 13.2; download.pytorch.org: cu132, cu134). The CUDA base image sets the NVIDIA container env. ~7 GB, so it's built on the GPU machine, not kind-loaded on the laptop |
+| 2026-12-03 | `train.py --gpu` keeps the all-reduced stats tensor on the worker's device | NCCL only reduces CUDA tensors; a CPU tensor fails on the first epoch |

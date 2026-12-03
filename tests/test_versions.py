@@ -16,6 +16,8 @@ REQUIRED = {
     "RAY_IMAGE",
     "PYTHON_VERSION",
     "RKP_IMAGE",
+    "RAY_GPU_IMAGE",
+    "RKP_GPU_IMAGE",
 }
 
 
@@ -61,6 +63,10 @@ def test_ray_image_matches_ray_and_python_versions() -> None:
     v = load_versions()
     py_tag = "py" + v["PYTHON_VERSION"].replace(".", "")
     assert v["RAY_IMAGE"] == f"rayproject/ray:{v['RAY_VERSION']}-{py_tag}-cpu"
+    # The GPU image: same Ray and Python, an explicit CUDA tag (not the floating "-gpu").
+    assert re.fullmatch(rf"rayproject/ray:{v['RAY_VERSION']}-{py_tag}-cu\d+", v["RAY_GPU_IMAGE"])
+    cuda = v["RAY_GPU_IMAGE"].rsplit("-", 1)[1]
+    assert v["RKP_GPU_IMAGE"] == f"{v['RKP_IMAGE']}-{cuda}"
 
 
 ROOT = VERSIONS_FILE.parents[1]

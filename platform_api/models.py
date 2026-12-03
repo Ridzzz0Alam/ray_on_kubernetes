@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,14 +32,38 @@ TERMINAL = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED})
 
 
 UNBOUNDED = 10**9  # a quota that doesn't set a resource
-GPU_RESOURCE = "example.com/gpu"  # simulated GPU: node extended resource (`make gpu-sim`)
 SIM_GPU = "sim_gpu"  # the Ray custom resource a gpu-sim worker advertises, one per pod
+
+
+@dataclass(frozen=True)
+class GpuKind:
+    """How a GPU worker asks Kubernetes and Ray for its one GPU."""
+
+    k8s_resource: str  # what the pod requests and limits; quotas count requests.<this>
+    ray_start: dict[str, str]  # extra `ray start` params for the GPU worker group
+    ray_resources: dict[str, float]  # Ray custom resources the GPU worker advertises
+    group: str  # worker group name
+    image_key: str  # the infra/versions.env image every pod runs (unless RKP_IMAGE is set)
+
+
+GPU_KINDS = {
+    # kind: the node fakes the extended resource (`make gpu-sim`), Ray gets the sim_gpu resource
+    "sim": GpuKind("example.com/gpu", {}, {SIM_GPU: 1}, "gpu-sim", "RKP_IMAGE"),
+    # a real GPU node with the NVIDIA device plugin: Ray's own GPU resource, so use_gpu works,
+    # and the CUDA image from `make image-gpu`
+    "nvidia": GpuKind("nvidia.com/gpu", {"num-gpus": "1"}, {}, "gpu", "RKP_GPU_IMAGE"),
+}
+_gpu_mode = os.environ.get("RKP_GPU", "sim")
+if _gpu_mode not in GPU_KINDS:
+    raise ValueError(f"RKP_GPU must be one of {sorted(GPU_KINDS)}, got {_gpu_mode!r}")
+GPU = GPU_KINDS[_gpu_mode]  # fixed per cluster, so it's process-wide (RKP_GPU, default sim)
+GPU_RESOURCE = GPU.k8s_resource
 
 
 @dataclass(frozen=True)
 class Resources:
     """Pod resource *requests*: what a ResourceQuota's requests.cpu / requests.memory /
-    requests.example.com/gpu count."""
+    requests.<GPU_RESOURCE> count."""
 
     cpu_m: int = 0
     mem_mib: int = 0
@@ -77,7 +102,7 @@ class JobSpec(BaseModel):
         default=0,
         ge=0,
         le=1,
-        description="gpu-sim workers: each holds 1 example.com/gpu, Ray resource {'sim_gpu': 1}",
+        description="GPU workers, 1 GPU each (simulated on kind: Ray resource {'sim_gpu': 1})",
     )
     cpu: int = Field(default=1, ge=1, le=2, description="Ray CPUs (and CPU limit) per worker")
     # 1536Mi: a Ray Train worker with torch + transformers peaked at ~1.3GB (Phase 3)

@@ -7,9 +7,9 @@ import json
 from typing import Any
 
 from platform_api.models import (
-    GPU_RESOURCE,
+    GPU,
     REPLICA_CPUS,
-    SIM_GPU,
+    GpuKind,
     JobSpec,
     Resources,
     ServiceSpec,
@@ -72,6 +72,7 @@ def _container(
     mem_mib: int,
     mounts: list[dict[str, Any]] | None = None,
     env: list[dict[str, str]] | None = None,
+    gpu_resource: str = GPU.k8s_resource,
 ) -> dict[str, Any]:
     c: dict[str, Any] = {
         "name": name,
@@ -83,8 +84,8 @@ def _container(
         },
     }
     if request.gpu:  # extended resources can't be overcommitted: request == limit
-        c["resources"]["requests"][GPU_RESOURCE] = str(request.gpu)
-        c["resources"]["limits"][GPU_RESOURCE] = str(request.gpu)
+        c["resources"]["requests"][gpu_resource] = str(request.gpu)
+        c["resources"]["limits"][gpu_resource] = str(request.gpu)
     if mounts:
         c["volumeMounts"] = mounts
     if env:
@@ -182,12 +183,13 @@ def _ray_cluster(
     image: str,
     ray_version: str,
     gpus: int = 0,
+    gpu: GpuKind = GPU,
 ) -> dict[str, Any]:
     """RayCluster spec shared by RayJob (`rayClusterSpec`) and RayService (`rayClusterConfig`).
 
-    `gpus` adds a gpu-sim worker group: each pod requests one example.com/gpu from Kubernetes
-    (so the scheduler and team quotas count it) and starts Ray with {"sim_gpu": 1} (so Ray
-    places sim_gpu tasks and Train workers there)."""
+    `gpus` adds a GPU worker group: each pod requests one `gpu.k8s_resource` from Kubernetes
+    (so the scheduler and team quotas count it) and tells Ray about it, so Ray places GPU
+    tasks and Train workers there: {"sim_gpu": 1} on kind, `--num-gpus 1` on a real GPU node."""
     volumes, mounts, env = storage
     worker_params: dict[str, str] = {"num-cpus": str(cpu)}
     if resources:
@@ -217,12 +219,12 @@ def _ray_cluster(
             memory_mib(memory),
             mounts,
             env,
+            gpu.k8s_resource,
         )
-        gpu_params = {
-            "num-cpus": str(cpu),
-            "resources": ray_resources_param({**resources, SIM_GPU: 1}),
-        }
-        groups.append(_worker_group("gpu-sim", gpus, gpu_params, gpu_worker, labels, volumes))
+        gpu_params = {"num-cpus": str(cpu), **gpu.ray_start}
+        if resources or gpu.ray_resources:
+            gpu_params["resources"] = ray_resources_param({**resources, **gpu.ray_resources})
+        groups.append(_worker_group(gpu.group, gpus, gpu_params, gpu_worker, labels, volumes))
     return {
         "rayVersion": ray_version,
         "headGroupSpec": {
@@ -237,7 +239,7 @@ def _ray_cluster(
 
 
 def build_rayjob(
-    job_id: str, team: str, spec: JobSpec, *, image: str, ray_version: str
+    job_id: str, team: str, spec: JobSpec, *, image: str, ray_version: str, gpu: GpuKind = GPU
 ) -> dict[str, Any]:
     name = k8s_name(job_id)
     has_code = bool(spec.files)
@@ -255,6 +257,7 @@ def build_rayjob(
         image=image,
         ray_version=ray_version,
         gpus=spec.gpus,
+        gpu=gpu,
     )
     return {
         "apiVersion": "ray.io/v1",

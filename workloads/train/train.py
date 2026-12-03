@@ -1,7 +1,9 @@
-"""Distributed sentiment fine-tuning with Ray Train (PyTorch DDP on CPU / gloo).
+"""Distributed sentiment fine-tuning with Ray Train (PyTorch DDP: gloo on CPU, NCCL on GPU).
 
 Submit with:
     rkp submit workloads/train --script train.py -- --profile tiny --epochs 2
+On a real GPU node (API with RKP_GPU=nvidia, CUDA image from `make image-gpu`):
+    rkp submit workloads/train --script train.py --workers 0 --gpus 1 -- --gpu --workers 1
 
 Needs `make data` first: it reads pre-tokenized tensors and weights from /shared/data,
 with no network access.
@@ -29,6 +31,7 @@ def train_loop(config: dict[str, Any]) -> None:
     from transformers import AutoModelForSequenceClassification
 
     torch.set_num_threads(1)  # 2 workers on 2 physical cores: don't oversubscribe
+    device = ray.train.torch.get_device()  # cuda:N with use_gpu, else cpu
     torch.manual_seed(config["seed"])
     profile = PROFILES[config["profile"]]
     ctx = ray.train.get_context()
@@ -38,11 +41,12 @@ def train_loop(config: dict[str, Any]) -> None:
         t = torch.load(profile.data_dir / f"{split}.pt")
         ds = TensorDataset(t["input_ids"], t["attention_mask"], t["labels"])
         dl = DataLoader(ds, batch_size=profile.batch_size, shuffle=shuffle)
-        return ray.train.torch.prepare_data_loader(dl)  # adds a DistributedSampler
+        # Adds a DistributedSampler, and moves each batch to `device`.
+        return ray.train.torch.prepare_data_loader(dl)
 
     train_dl, eval_dl = loader("train", True), loader("eval", False)
     model = AutoModelForSequenceClassification.from_pretrained(profile.model_dir, num_labels=2)
-    model = ray.train.torch.prepare_model(model)  # wraps in DDP
+    model = ray.train.torch.prepare_model(model)  # moves to `device`, wraps in DDP
     unwrapped = model.module if hasattr(model, "module") else model  # what gets checkpointed
     optim = torch.optim.AdamW(model.parameters(), lr=profile.lr, weight_decay=0.01)
     total_steps = config["epochs"] * len(train_dl)
@@ -54,7 +58,7 @@ def train_loop(config: dict[str, Any]) -> None:
     ckpt = ray.train.get_checkpoint()
     if ckpt:
         with ckpt.as_directory() as d:
-            state = torch.load(os.path.join(d, "state.pt"), weights_only=False)
+            state = torch.load(os.path.join(d, "state.pt"), map_location=device, weights_only=False)
         unwrapped.load_state_dict(state["model"])
         optim.load_state_dict(state["optim"])
         sched.load_state_dict(state["sched"])
@@ -67,8 +71,9 @@ def train_loop(config: dict[str, Any]) -> None:
         if hasattr(train_dl.sampler, "set_epoch"):
             train_dl.sampler.set_epoch(epoch)
         model.train()
-        # [train_loss_sum, train_n, eval_loss_sum, eval_correct, eval_n], summed over workers
-        stats = torch.zeros(5)
+        # [train_loss_sum, train_n, eval_loss_sum, eval_correct, eval_n], summed over workers.
+        # On `device`, because NCCL only all-reduces CUDA tensors.
+        stats = torch.zeros(5, device=device)
         for ids, mask, labels in train_dl:
             out = model(input_ids=ids, attention_mask=mask, labels=labels)
             optim.zero_grad()
@@ -121,7 +126,14 @@ def main() -> None:
         action="store_true",
         help='each Train worker also requests {"sim_gpu": 1} (submit with gpus=1)',
     )
+    ap.add_argument(
+        "--gpu",
+        action="store_true",
+        help="each Train worker uses a real GPU (RKP_GPU=nvidia; submit with gpus=1)",
+    )
     args = ap.parse_args()
+    if args.gpu and args.sim_gpu:
+        ap.error("--gpu and --sim-gpu are mutually exclusive")
 
     profile = PROFILES[args.profile]
     if not (profile.data_dir / "meta.json").exists():
@@ -137,8 +149,14 @@ def main() -> None:
         train_loop_config={"profile": args.profile, "epochs": args.epochs, "seed": args.seed},
         scaling_config=ScalingConfig(
             num_workers=args.workers,
-            use_gpu=False,  # simulated GPU: placement by the sim_gpu resource, torch on CPU
-            resources_per_worker={"CPU": 1, **({"sim_gpu": 1} if args.sim_gpu else {})},
+            # --sim-gpu: placement by the sim_gpu resource, torch stays on CPU.
+            # --gpu: Ray's GPU resource, torch on CUDA, NCCL backend.
+            use_gpu=args.gpu,
+            resources_per_worker={
+                "CPU": 1,
+                **({"sim_gpu": 1} if args.sim_gpu else {}),
+                **({"GPU": 1} if args.gpu else {}),
+            },
         ),
         run_config=RunConfig(
             name=name,

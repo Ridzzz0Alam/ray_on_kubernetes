@@ -43,7 +43,7 @@ def submit(
     team: TeamOpt = None,
     script: Annotated[str, typer.Option(help="Entry script when PATH is a directory")] = "main.py",
     workers: Annotated[int, typer.Option(min=0, max=4, help="CPU workers")] = 2,
-    gpus: Annotated[int, typer.Option(min=0, max=1, help="gpu-sim workers (1 sim GPU each)")] = 0,
+    gpus: Annotated[int, typer.Option(min=0, max=1, help="GPU workers, 1 GPU each")] = 0,
     cpu: Annotated[int, typer.Option(min=1, max=2, help="CPUs per worker")] = 1,
     memory: Annotated[str, typer.Option(help="Memory per worker")] = "1536Mi",
     retries: Annotated[int, typer.Option(min=0, max=5)] = 0,
