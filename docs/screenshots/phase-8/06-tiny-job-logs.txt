@@ -1,0 +1,44 @@
+2026-12-04 23:55:10,406	INFO cli.py:42 -- Job submission server address: http://rkp-fc54304f-fvn22-head-svc.team-a.svc.cluster.local:8265
+2026-12-04 23:55:11,025	SUCC cli.py:66 -- -----------------------------------------------
+2026-12-04 23:55:11,026	SUCC cli.py:67 -- Job 'rkp-fc54304f-spcjs' submitted successfully
+2026-12-04 23:55:11,026	SUCC cli.py:68 -- -----------------------------------------------
+2026-12-04 23:55:11,026	INFO cli.py:330 -- Next steps
+2026-12-04 23:55:11,026	INFO cli.py:331 -- Query the logs of the job:
+2026-12-04 23:55:11,026	INFO cli.py:333 -- ray job logs rkp-fc54304f-spcjs
+2026-12-04 23:55:11,026	INFO cli.py:335 -- Query the status of the job:
+2026-12-04 23:55:11,026	INFO cli.py:337 -- ray job status rkp-fc54304f-spcjs
+2026-12-04 23:55:11,026	INFO cli.py:339 -- Request the job to be stopped:
+2026-12-04 23:55:11,026	INFO cli.py:341 -- ray job stop rkp-fc54304f-spcjs
+2026-12-04 23:55:15,048	INFO cli.py:42 -- Job submission server address: http://rkp-fc54304f-fvn22-head-svc.team-a.svc.cluster.local:8265
+2026-12-04 23:55:10,489	INFO job_manager.py:583 -- Runtime env is setting up.
+Running entrypoint for job rkp-fc54304f-spcjs: env -C /home/ray/rkp-code python train.py --gpu --workers 1 --profile tiny --epochs 2
+2026-12-04 23:55:19,687	INFO worker.py:1686 -- Using address 10.42.0.10:6379 set in the environment variable RAY_ADDRESS
+2026-12-04 23:55:19,690	INFO worker.py:1836 -- Connecting to existing Ray cluster at address: 10.42.0.10:6379...
+2026-12-04 23:55:19,702	INFO worker.py:2024 -- Connected to Ray cluster. View the dashboard at http://10.42.0.10:8265 
+(TrainController pid=606) Requesting resources: {'CPU': 1, 'GPU': 1} * 1
+(TrainController pid=606) Attempting to start training worker group of size 1 with the following resources: [{'CPU': 1, 'GPU': 1}] * 1
+(RayTrainWorker pid=173, ip=10.42.0.11) Setting up process group for: env:// [rank=0, world_size=1]
+(TrainController pid=606) [2026-12-04 23:55:32,795 E 606 640] core_worker.cc:2297: Actor with class name: 'PreemptionWatcher' and ID: '244a10fc2566a94449b505f902000000' has constructor arguments in the object store and max_restarts > 0. If the arguments in the object store go out of scope or are lost, the actor restart will fail. See https://github.com/ray-project/ray/issues/53727 for more details.
+(TrainController pid=606) Started training worker group of size 1: 
+(TrainController pid=606) - (ip=10.42.0.11, pid=173) world_rank=0, local_rank=0, node_rank=0
+(RayTrainWorker pid=173, ip=10.42.0.11) 
+Loading weights:   0%|          | 0/41 [00:00<?, ?it/s]
+(RayTrainWorker pid=173, ip=10.42.0.11) 
+Loading weights:  44%|████▍     | 18/41 [00:00<00:00, 142.76it/s]
+Loading weights: 100%|██████████| 41/41 [00:00<00:00, 320.28it/s]
+(RayTrainWorker pid=173, ip=10.42.0.11) Moving model to device: cuda:0
+(RayTrainWorker pid=173, ip=10.42.0.11) [rank 0] {'epoch': 1, 'train_loss': 0.5007, 'eval_loss': 0.3855, 'eval_accuracy': 0.832, 'epoch_seconds': 2.2}
+(RayTrainWorker pid=173, ip=10.42.0.11) [rank 0] {'epoch': 1, 'train_loss': 0.5007, 'eval_loss': 0.3855, 'eval_accuracy': 0.832, 'epoch_seconds': 2.2}
+(RayTrainWorker pid=173, ip=10.42.0.11) Checkpoint successfully created at: Checkpoint(filesystem=local, path=/shared/checkpoints/fc54304f/checkpoint_2026-12-04_23-55-50.110747)
+(RayTrainWorker pid=173, ip=10.42.0.11) Reporting training result 1: TrainingReport(checkpoint=Checkpoint(filesystem=local, path=/shared/checkpoints/fc54304f/checkpoint_2026-12-04_23-55-50.110747), metrics={'epoch': 1, 'train_loss': 0.5007, 'eval_loss': 0.3855, 'eval_accuracy': 0.832, 'epoch_seconds': 2.2}, validation=False) from rank 0
+(RayTrainWorker pid=173, ip=10.42.0.11) [rank 0] {'epoch': 2, 'train_loss': 0.258, 'eval_loss': 0.3631, 'eval_accuracy': 0.85, 'epoch_seconds': 1.5}
+(RayTrainWorker pid=173, ip=10.42.0.11) [rank 0] {'epoch': 2, 'train_loss': 0.258, 'eval_loss': 0.3631, 'eval_accuracy': 0.85, 'epoch_seconds': 1.5}
+(RayTrainWorker pid=173, ip=10.42.0.11) Checkpoint successfully created at: Checkpoint(filesystem=local, path=/shared/checkpoints/fc54304f/checkpoint_2026-12-04_23-55-51.732411)
+(RayTrainWorker pid=173, ip=10.42.0.11) Reporting training result 2: TrainingReport(checkpoint=Checkpoint(filesystem=local, path=/shared/checkpoints/fc54304f/checkpoint_2026-12-04_23-55-51.732411), metrics={'epoch': 2, 'train_loss': 0.258, 'eval_loss': 0.3631, 'eval_accuracy': 0.85, 'epoch_seconds': 1.5}, validation=False) from rank 0
+final metrics: {'epoch': 2, 'train_loss': 0.258, 'eval_loss': 0.3631, 'eval_accuracy': 0.85, 'epoch_seconds': 1.5}
+checkpoint: /shared/checkpoints/fc54304f/checkpoint_2026-12-04_23-55-51.732411
+training wall time: 36s
+2026-12-04 23:56:01,204	INFO sdk.py:520 -- WebSocket closed for job rkp-fc54304f-spcjs with close code 1000
+2026-12-04 23:56:01,210	SUCC cli.py:66 -- ----------------------------------
+2026-12-04 23:56:01,210	SUCC cli.py:67 -- Job 'rkp-fc54304f-spcjs' succeeded
+2026-12-04 23:56:01,210	SUCC cli.py:68 -- ----------------------------------

@@ -192,7 +192,10 @@ delete), × rates from `config/rates.yaml`. The arithmetic is unit-tested agains
 device plugin would) and `JobSpec.gpus: 1` adds a `gpu-sim` worker that holds it and starts Ray with `{"sim_gpu": 1}`.
 Measured: team-b's GPU job waited **150s** Pending (`Insufficient example.com/gpu`, shown in `rkp status`) while
 team-a held the GPU, and team-b's CPU job finished in 36s meanwhile ([recorded run with screenshots](docs/demos/gpu-awareness.md)).
-A run on a real cloud GPU node is optional and wasn't done.
+**On a real GPU:** the same platform ran on one AWS g4dn.xlarge (Tesla T4) with single-node k3s and `RKP_GPU=nvidia`
+(device plugin `nvidia.com/gpu`, Ray's `GPU`, a CUDA 13 image). bert-tiny epochs took **2.2s / 1.5s** instead of
+33.8s / 35.4s on the laptop (accuracy 0.850), and one DistilBERT epoch took 43s at 99% GPU for **92.5%** accuracy.
+The session lasted 50.6 min and cost ~$0.57, torn down to "clean" ([recorded run with screenshots](docs/demos/cloud-gpu.md#recorded-run-2026-12-05)).
 
 ![Grafana: simulated GPUs used vs quota during the contention demo](docs/screenshots/phase-8/grafana-gpu-contention-quota.jpg)
 
@@ -348,5 +351,5 @@ docs/diagrams/  Excalidraw sources + SVGs  ✅    tests/              pytest    
 | 3 Distributed training | ✅ | 8 GPU awareness | ✅ |
 | 4 Lifecycle | ✅ | 9 Polish + case study | ✅ |
 
-Optional extras not done: a `train → evaluate → deploy` pipeline that promotes a model only above an accuracy
-threshold, and the same training job on a real cloud GPU node.
+Optional extra not done: a `train → evaluate → deploy` pipeline that promotes a model only above an accuracy
+threshold. The optional real-GPU run was done on an AWS T4 (§8).

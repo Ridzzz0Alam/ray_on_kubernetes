@@ -1,0 +1,85 @@
+Pseudo-terminal will not be allocated because stdin is not a terminal.
+
+== NVIDIA driver (torch 2.15 = CUDA 13 needs >= 580)
+Tesla T4, 15360 MiB
+driver 620.70.06
+
+== docker's image store -> the instance-store NVMe (the CUDA build doesn't fit next to the AMI on the root disk)
+Mounted on           Size Avail
+/                     96G   45G
+/var/lib/containerd  115G  109G
+
+== k3s v1.37.2+k3s1 (NVIDIA default runtime: the device plugin and GPU pods need it)
+node/ip-172-31-35-18 condition met
+
+== tools: kubectl/helm (v1.37.2/v4.3.1), uv 0.11.25
+bash scripts/install-tools.sh
+kind v0.33.0 already installed
+kubectl v1.37.2 already installed
+helm v4.3.1 already installed
+Checked 50 packages in 1.70s
+
+== /shared = ./.shared (kind mounts it the same way; pods use hostPath /shared/...)
+
+== NVIDIA device plugin v0.20.2
+daemonset.apps/nvidia-device-plugin-daemonset configured
+allocatable nvidia.com/gpu: 1
+
+== KubeRay operator 1.7.2
+helm upgrade --install kuberay-operator kuberay-operator \
+	--repo https://ray-project.github.io/kuberay-helm/ --version 1.7.2 \
+	--kube-context default -n kuberay-system --create-namespace \
+	-f infra/helm/kuberay-operator-values.yaml --wait --timeout 5m
+Release "kuberay-operator" has been upgraded. Happy Helming!
+NAME: kuberay-operator
+LAST DEPLOYED: Sat Dec  5 07:29:53 2026
+NAMESPACE: kuberay-system
+STATUS: deployed
+REVISION: 2
+DESCRIPTION: Upgrade complete
+TEST SUITE: None
+
+== CUDA image rkp-ray:2.59.0-1-cu130 -> k3s containerd
+docker build --build-arg RAY_IMAGE=rayproject/ray:2.59.0-py312-cu130 --build-arg TORCH_INDEX= -t rkp-ray:2.59.0-1-cu130 docker/
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 921B 0.1s done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/rayproject/ray:2.59.0-py312-cu130
+#2 DONE 1.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/3] FROM docker.io/rayproject/ray:2.59.0-py312-cu130@sha256:23a4fe8400b33d8c562932d59e0ac2e1078ba172eb435636329039627dcccbd1
+#4 resolve docker.io/rayproject/ray:2.59.0-py312-cu130@sha256:23a4fe8400b33d8c562932d59e0ac2e1078ba172eb435636329039627dcccbd1 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 288B done
+#5 DONE 0.0s
+
+#6 [2/3] COPY requirements.txt /tmp/requirements.txt
+#6 CACHED
+
+#7 [3/3] RUN pip install --no-cache-dir                  -r /tmp/requirements.txt     && python -c "import torch, transformers, datasets; print(torch.__version__, torch.version.cuda, transformers.__version__, datasets.__version__)"
+#7 CACHED
+
+#8 exporting to image
+#8 exporting layers done
+#8 exporting manifest sha256:1d1a988625687410f9deb723699ddfdd21c46df1707bd22889418b7df8cb3c7c done
+#8 exporting config sha256:3034e9a2682a997ba06d2591aa268c26e531cf395a3d7b65b47903d4f548af83 done
+#8 exporting attestation manifest sha256:06820f4afb786de7bd061db4b156a664c296578892128feb51af4b9c9262ff6a done
+#8 exporting manifest list sha256:ccc9a582c5bd852fa3c337c75bebb669a2238b8fecad4763923dd230c6bd99c9 done
+#8 naming to docker.io/library/rkp-ray:2.59.0-1-cu130 done
+#8 unpacking to docker.io/library/rkp-ray:2.59.0-1-cu130 0.0s done
+#8 ERROR: failed to extract layer sha256:3cc982388b71ef357e0157e0b7d3059dcefa4dc9fd2e3815bde6c6ce040302f3: failed to get reader from content store: content digest sha256:66587c81b81a58d07e40c48d900a1517516bbf58c4378c687d89d645824f5e5f: not found
+------
+ > exporting to image:
+------
+ERROR: failed to build: failed to solve: failed to extract layer sha256:3cc982388b71ef357e0157e0b7d3059dcefa4dc9fd2e3815bde6c6ce040302f3: failed to get reader from content store: content digest sha256:66587c81b81a58d07e40c48d900a1517516bbf58c4378c687d89d645824f5e5f: not found
+make: *** [Makefile:71: image-gpu] Error 1
+exit=2

@@ -1,0 +1,7 @@
+Pseudo-terminal will not be allocated because stdin is not a terminal.
+$ rkp submit workloads/train --script train.py --workers 0 --gpus 1 --memory 4Gi -- --gpu --workers 1 --profile distilbert --epochs 1
+f8802c0a
+[    0s] SUBMITTED
+[    6s] PENDING
+[   40s] RUNNING
+[  156s] SUCCEEDED  (Job finished successfully.)

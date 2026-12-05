@@ -365,12 +365,13 @@ platform.
 ## Results
 
 All numbers are from real runs on the laptop (2 cores / 4 threads, 15 GB, no GPU; single-node kind;
-`bert-tiny`):
+`bert-tiny`), except the "Real GPU" row, from one AWS g4dn.xlarge ([recorded run](docs/demos/cloud-gpu.md#recorded-run-2026-12-05)):
 
 | Area | Measure | Result |
 |---|---|---|
 | Training | `tiny`, 2 workers, 2 epochs | ~35s per epoch; submit → SUCCEEDED in 2m13s–2m27s |
 | Training | Eval accuracy (1k held-out reviews) | **85.3%**, identical across 3 runs |
+| Real GPU (AWS T4, k3s) | Same `tiny` job, 1 GPU worker; then DistilBERT, 1 epoch | 2.2s / 1.5s per epoch, 85.0%; DistilBERT 43s at 99% GPU, **92.5%**. 50.6 min session, ~$0.57 |
 | Fault tolerance | Worker pod killed mid-epoch | Restarted from the epoch-1 checkpoint; only the partial epoch lost (85.6% in ~2m50s) |
 | Fault tolerance | Job that always crashes, `retries: 2` | FAILED after 3 attempts, no pods left |
 | Fault tolerance | Cancel during training | CANCELLED, all pods gone |

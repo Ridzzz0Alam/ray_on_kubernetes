@@ -5,7 +5,8 @@ The same platform and the same `train.py`, on one AWS **g4dn.xlarge** (1x NVIDIA
 running single-node **k3s** instead of kind. The only platform change is `RKP_GPU=nvidia`
 (ARCHITECTURE §7): GPU workers request `nvidia.com/gpu`, Ray gets `--num-gpus 1`, pods run the CUDA image.
 
-**Cost:** $0.66/h (g4dn) or $1.01/h (g6) for the instance plus ~$0.01/h for the 100 GB disk, so $2–4 for a 2–4 h session.
+**Cost:** $0.658/h (g4dn) or $1.006/h (g6) for the instance, plus ~$0.013/h for the 100 GB disk and $0.005/h for the
+public IPv4 address. The recorded run took 50.6 min on g4dn: **~$0.57**.
 **Owner approval is needed at the time** (AGENTS.md §4). Teardown happens in the same session, always.
 
 ## Why k3s on one instance, not EKS
@@ -35,9 +36,11 @@ git status                                  # up.sh copies git HEAD only
 scripts/cloud/capacity.sh                   # read-only: per-AZ capacity score 1-10; >= 5 is a good sign
 ```
 
-On 2026-12-03 (Thu, 10:30 CET) every type scored 1 in every AZ and every launch was refused. Capacity is better
-when demand is low: early morning CET at the weekend. Failed launches cost nothing, so a low score still means
-"start the retry loop", just with less hope.
+On 2026-12-03 (Thu, 10:30 CET) every type scored 1 in every AZ and every launch was refused. On 2026-12-05
+(Sat, 08:07 CET) every type scored 1 again, yet g4dn.xlarge launched on the first attempt. **The score is
+meaningless for this account:** for an account with no Spot history, AWS caps it by the Spot quota, and the
+"All G and VT Spot Instance Requests" quota (`L-3819A6DF`) is 0. Failed launches cost nothing, so just start the
+retry loop; capacity is better when demand is low (early morning CET at the weekend).
 
 The $5/month AWS Budget alerts at 85% / 100% of actual spend.
 
@@ -86,3 +89,40 @@ scripts/cloud/down.sh     # must end with "clean"
 
 Then report what was created and confirm it was deleted (AGENTS.md §4), and add the numbers to PLAN.md and
 PROGRESS.md.
+
+## Recorded run (2026-12-05)
+
+One **g4dn.xlarge** (Tesla T4, 15 GB) in eu-central-1, launched at 07:09:36 UTC on the first attempt and terminated
+by `down.sh` at 08:00:10 UTC: **50.6 min, ~$0.57**. `down.sh` ended with "clean", and an independent API check found
+no instances, volumes, security groups, key pairs or elastic IPs left.
+
+| | Laptop (kind, 2 CPU workers) | Cloud (k3s, 1x T4) |
+|---|---|---|
+| bert-tiny, 2 epochs: epoch time | 33.8s / 35.4s | **2.2s / 1.5s** |
+| bert-tiny: eval accuracy | 0.853 | 0.850 |
+| bert-tiny: submit → SUCCEEDED | 2m13s–2m27s | 112s (36s of it training) |
+| DistilBERT, 1 epoch | not run (opt-in, too slow on 2 cores) | **43s, accuracy 0.925**, 101s training wall time, 156s end to end |
+| GPU during the DistilBERT epoch | – | 99% utilisation, 63 W / 70 W, 2.3 GB of 15 GB |
+
+The epochs are ~20x faster, but for bert-tiny the job's fixed costs (cluster start-up, driver, model load) still
+dominate end to end. DistilBERT is where the GPU earns its keep. The platform code was unchanged: the same
+`rkp submit`, with `RKP_GPU=nvidia` picking `nvidia.com/gpu`, Ray's `GPU` resource and the CUDA image.
+
+What went wrong on the way (all fixed in `bootstrap.sh`): the first bootstrap ran out of disk building the CUDA
+image (the DLAMI takes ~50 GB of the 100 GB root disk), so docker's image store now goes on the instance's unused
+115 GB NVMe disk. The k3s image import still lands on the root disk and used ~25 GB, leaving 17 GB free: enough,
+but the next thing to move if anything grows. The Ray dashboard shows the T4 at 99% on the head node too: every pod
+can see the GPU because k3s uses the NVIDIA runtime by default, but only the worker requests `nvidia.com/gpu`.
+
+![Bootstrap highlights](../screenshots/phase-8/aws-gpu-01-bootstrap.jpg)
+![GPU smoke pod: torch sees the T4 through Kubernetes](../screenshots/phase-8/aws-gpu-02-smoke-test.jpg)
+![The GPU as a Kubernetes resource: node allocatable, in use, team-a quota](../screenshots/phase-8/aws-gpu-03-node-gpu.jpg)
+![bert-tiny, 2 epochs on the T4](../screenshots/phase-8/aws-gpu-04-tiny-job-t4.jpg)
+![Ray dashboard: the GPU worker at 99% GPU](../screenshots/phase-8/aws-gpu-05-ray-dashboard-cluster.jpg)
+![nvidia-smi during the DistilBERT epoch](../screenshots/phase-8/aws-gpu-06-nvidia-smi-training.jpg)
+![Ray dashboard: the DistilBERT job running](../screenshots/phase-8/aws-gpu-07-ray-dashboard-jobs.jpg)
+![DistilBERT, 1 epoch on the T4](../screenshots/phase-8/aws-gpu-08-distilbert-job-t4.jpg)
+![Teardown: down.sh ends with "clean"](../screenshots/phase-8/aws-gpu-09-teardown-clean.jpg)
+
+Raw terminal output: `docs/screenshots/phase-8/0*.txt` (bootstrap attempts 1–3, node/quota, both jobs' logs,
+`nvidia-smi`, teardown).

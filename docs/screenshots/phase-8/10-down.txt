@@ -1,0 +1,15 @@
+$ scripts/cloud/down.sh
+== terminating i-0eb4fec5e6124a02a
+== deleting security group sg-0e151ac0eae6c14a8
+{
+    "Return": true,
+    "GroupId": "sg-0e151ac0eae6c14a8"
+}
+== deleting key pair rkp-gpu
+== check: nothing tagged rkp-gpu left in eu-central-1
+  instances       none
+  security_group  none
+  volumes         none
+  key_pair        none
+clean
+exit=0

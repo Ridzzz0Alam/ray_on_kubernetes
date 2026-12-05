@@ -1,0 +1,10 @@
+{"status":"ok"}
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+$ rkp submit workloads/train --script train.py --workers 0 --gpus 1 --memory 4Gi -- --gpu --workers 1 --profile tiny --epochs 2
+fc54304f
+[    0s] SUBMITTED
+[    2s] PENDING
+[   62s] RUNNING
+[  112s] SUCCEEDED  (Job finished successfully.)

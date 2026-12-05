@@ -1,0 +1,26 @@
+$ kubectl get node -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory,GPU:.status.allocatable.nvidia\.com/gpu
+NAME              CPU   MEMORY       GPU
+ip-172-31-35-18   4     16162332Ki   1
+
+$ kubectl describe node | sed -n "/Allocated resources/,/Events/p"
+Allocated resources:
+  (Total limits may be over 100 percent, i.e., overcommitted.)
+  Resource           Requests      Limits
+  --------           --------      ------
+  cpu                1100m (27%)   3 (75%)
+  memory             4052Mi (25%)  8106Mi (51%)
+  nvidia.com/gpu     1             1
+
+$ kubectl -n team-a get pods
+NAME                                  READY   STATUS    RESTARTS   AGE
+rkp-f8802c0a-lz9rc-gpu-worker-p5zrw   1/1     Running   0          2m11s
+rkp-f8802c0a-lz9rc-head-chlx6         1/1     Running   0          2m11s
+rkp-f8802c0a-vcmf5                    1/1     Running   0          107s
+
+$ kubectl -n team-a describe resourcequota team-quota
+Resource                 Used    Hard
+--------                 ----    ----
+count/rayjobs.ray.io     1       3
+requests.cpu             800m    2
+requests.memory          3784Mi  4Gi
+requests.nvidia.com/gpu  1       1

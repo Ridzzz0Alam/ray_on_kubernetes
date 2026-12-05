@@ -136,9 +136,11 @@ Done before Phase 5 because Phase 7's dashboard needs this demo's data.
 
 - [x] Ray custom resource `{"sim_gpu": 1}` on a dedicated worker group, requested by the job with `resources_per_worker`
 - [x] (Optional) The node extended resource `example.com/gpu`, so quotas limit "GPUs" per team
-- [ ] (Optional, **not done**: about $2–5, owner approval required at the time) Same job on a short-lived cloud GPU node, with teardown in the same session
+- [x] (Optional, owner-approved) Same job on a short-lived cloud GPU node, with teardown in the same session. Done 2026-12-05 on one
+      g4dn.xlarge (Tesla T4), 50.6 min, ~$0.57, `down.sh` "clean": bert-tiny epochs 2.2s/1.5s (laptop 33.8s/35.4s), acc 0.850;
+      DistilBERT 1 epoch 43s, acc 0.925, GPU at 99%. [Run + screenshots](docs/demos/cloud-gpu.md#recorded-run-2026-12-05)
   - [x] Local prep (no cloud resources): `RKP_GPU=sim|nvidia` switch, `make image-gpu` (CUDA 13), `train.py --gpu`
-  - [x] Cloud scripts written, not run: `scripts/cloud/{up,bootstrap,ssh,down}.sh`, runbook `docs/demos/cloud-gpu.md`
+  - [x] Cloud scripts `scripts/cloud/{up,bootstrap,ssh,down}.sh`, runbook `docs/demos/cloud-gpu.md`
 
 **Acceptance**
 - [x] A sim_gpu job stays Pending until GPU-sim capacity frees up, and CPU jobs aren't blocked by it
@@ -236,3 +238,4 @@ production follow-ups in ARCHITECTURE.md §9.
 | 2026-12-03 | Cloud GPU = one g4dn.xlarge with single-node k3s (NVIDIA as the default runtime), not EKS. hostPath kept, no PVC | One instance is one thing to delete, with no EKS control-plane fee or node-group setup. Single-node like kind, so the platform runs unchanged. `--default-runtime nvidia` means the manifests need no `runtimeClassName` |
 | 2026-12-03 | The instance powers off after 4 h (user data `shutdown -h`) with shutdown behaviour = terminate. `down.sh` finds everything by tag/name and fails unless nothing is left | A cost backstop if a session is abandoned, on top of the $5 budget alert. Tag-based teardown also cleans up after a half-finished `up.sh` |
 | 2026-12-03 | The bootstrap checks the NVIDIA driver is >= 580 and ends with a smoke pod (torch sees the T4, arch list, a GPU matmul) | torch 2.15 is CUDA 13 only. A too-old driver, or a wheel without sm_75, fails in 1 minute instead of inside a Ray job |
+| 2026-12-05 | The bootstrap moves docker's image store (`/var/lib/containerd`, plus BuildKit's cache) onto the instance-store NVMe at `/opt/dlami/nvme` | The first run died with "no space left on device": the DLAMI uses ~50 GB of the 100 GB root disk and the CUDA build ~30 GB more. g4dn's local NVMe (115 GB) was unused and is wiped at termination, which is fine for a one-session instance. Keeping BuildKit's old cache made the next build fail with "content digest ... not found" |
