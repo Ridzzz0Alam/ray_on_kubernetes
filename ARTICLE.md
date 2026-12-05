@@ -1,121 +1,143 @@
 # Building a Self-Service ML Platform on Kubernetes with Ray, on a Laptop
 
-> A case study of a working platform. Every phase is built, and every number in this article was
-> measured on the same machine, a 2-core, 15 GB, no-GPU laptop, except one clearly marked section:
-> a 51-minute run of the same platform on a rented cloud GPU, for about $0.57.
+> A hands-on case study of a working machine learning platform. Every phase is built, and every
+> local number in this article was measured on the same machine, a 2-core, 15 GB, no-GPU laptop.
 
 ---
 
-ML teams that share a cluster usually hit the same four walls. Running distributed training means
-writing Kubernetes YAML and learning Ray internals. A preempted or crashed worker throws away hours
-of training. One team's large sweep eats all the capacity and blocks everyone else. And nobody can
-say how long a job waited, what it used, or what it cost.
+Can you build a real, multi-team machine learning platform on Kubernetes using nothing more than an
+aging two-core laptop with 15 GB of RAM and no GPU?
 
-The answer described here is a **self-service platform**: a team hands over a script and a few
-resource requirements, and the platform handles scheduling, fault tolerance, isolation, and
-visibility. Teams submit training or inference jobs through a small API (`rkp submit ...`), each job
-runs on Kubernetes with Ray in its own namespace, checkpoints so it survives crashes, retries
-failures, and scales inference with load. All of it runs on the laptop above.
+Most people assume you need a big cloud cluster before you can practice real ML infrastructure. I
+wanted to test that assumption. I wanted distributed PyTorch training that survives crashing
+workers, model serving that scales up under traffic, strict isolation between teams, live Grafana
+dashboards, and per-team cost tracking. And I wanted the whole thing to run comfortably on my
+laptop, then prove it could move to a real cloud GPU without changing the platform code.
 
-The stack: kind, KubeRay, Ray Train / Ray Serve, PyTorch, FastAPI, SQLite, Prometheus, Grafana, uv,
-and GitHub Actions. The core ideas are one RayCluster per job, namespace-per-team quotas,
-checkpoint-first training, and metrics computed from the job registry rather than from live
-Kubernetes objects. The whole thing must fit inside roughly 3 CPUs and 7 GiB of RAM, and it just
-about does: training peaks at 6.9 GiB, and turning monitoring on during training tips it to 7.01, which
-is why monitoring stays off for training runs.
+The result is a small **self-service ML platform**. A team hands over a Python script and a few
+resource numbers through a simple command (`rkp submit ...`). The platform takes over from there.
+It spins up a dedicated Ray cluster on Kubernetes in that team's namespace, saves checkpoints every
+epoch so crashes do not wipe out progress, retries failures automatically, and scales inference up
+and down as traffic arrives.
+
+Under the hood, the stack uses kind, KubeRay, Ray Train, Ray Serve, PyTorch, FastAPI, SQLite,
+Prometheus, Grafana, uv, and GitHub Actions. Four core ideas hold it together. Each job gets its
+own temporary Ray cluster. Each team lives in its own namespace with hard resource quotas. Training
+always restores from checkpoints first. Metrics and billing come from a durable job registry rather
+than temporary Kubernetes objects.
+
+The catch is tight hardware. Everything has to fit inside roughly 3 CPUs and 7 GiB of RAM. It just
+barely does. Training peaks at 6.9 GiB, and turning monitoring on during training pushes it to 7.01
+GiB. That tiny margin forced every design choice in this story and exposed several bugs that big
+clusters usually hide.
 
 ---
 
 ## The problem
 
-Shared-cluster ML work breaks down into four familiar pain points:
+When multiple ML teams share a Kubernetes cluster, they almost always run into the same four walls.
 
-1. **Friction.** Distributed training demands YAML and Ray knowledge before any science happens.
-2. **Fragility.** A crash mid-training discards hours of work with no recovery path.
-3. **Noisy neighbours.** One team's sweep starves everyone else.
-4. **Opacity.** Nobody can report wait time, usage, or cost after the fact.
+1. **Friction.** Running distributed training forces researchers to write Kubernetes YAML and learn
+   Ray internals before they can run a single experiment.
+2. **Fragility.** A single crashed or preempted worker can throw away hours of training with no
+   automatic recovery.
+3. **Noisy neighbours.** One team launches a huge hyperparameter sweep, eats all the cluster
+   capacity, and leaves everyone else waiting.
+4. **Opacity.** Nobody can answer simple questions after the fact, like how long jobs waited in
+   line, how many resources a team used, or what it all cost.
 
-The goal is straightforward: a platform that takes the scheduling, fault tolerance, isolation, and
-visibility off the team's plate, and proves, with tests and measured numbers, that it actually
-does so.
+The goal of this project is simple. Build a platform that takes scheduling, crash recovery, team
+isolation, and visibility off the ML engineer's plate, and prove with real tests and measured
+numbers that it actually works.
 
 ## Goals and constraints
 
-| Goal | How it's met |
+| Goal | How it is met |
 |---|---|
-| Self-service submission | FastAPI + Python SDK/CLI; users never touch Kubernetes YAML |
-| Distributed training | Ray Train `TorchTrainer` across multiple workers |
-| Survive failures | Per-epoch checkpoints, worker-level and job-level retries |
-| Fair multi-tenancy | Namespace + `ResourceQuota` per team |
-| Elastic inference | Ray Serve autoscaling on in-flight requests |
-| Visibility and cost | Prometheus metrics, Grafana dashboard, cost-per-team report |
-| GPU awareness | Ray custom resources simulate GPU scheduling locally |
+| Self-service submission | FastAPI service plus a Python SDK and CLI so users never touch Kubernetes YAML |
+| Distributed training | Ray Train `TorchTrainer` running across multiple workers |
+| Survive failures | Per-epoch checkpoints, worker-level retries, and job-level retries |
+| Fair multi-tenancy | One Kubernetes namespace and `ResourceQuota` per team |
+| Elastic inference | Ray Serve autoscaling based on in-flight requests |
+| Visibility and cost | Prometheus metrics, a Grafana dashboard, and a per-team cost report |
+| GPU awareness | Simulated GPU scheduling locally, plus a real cloud GPU run on AWS |
 
-The hard constraint is the hardware: an i7-7500U (2 cores / 4 threads), 15 GB RAM, no GPU. That
-single fact shaped most of the decisions:
+The biggest constraint is the hardware itself, an Intel i7-7500U with 2 cores (4 threads), 15 GB of
+RAM, and no GPU. That single reality shaped almost every choice in the build.
 
-- A **single-node kind cluster**: no worker nodes, no multi-node scheduling to demo or pay for.
-- **One Ray cluster at a time.** Training *or* serving, not both, unless a demo specifically needs
-  multi-tenancy.
-- A **tiny default model** (`prajjwal1/bert-tiny`, about 4M parameters) so a training iteration
-  stays under 10 minutes. DistilBERT exists as an opt-in profile.
-- A **stripped-down monitoring stack** (~0.3 GB idle) that can be torn down before long runs.
-- Even the Ray head's autoscaler monitor was audited: heads start with `--no-monitor` because
-  worker groups are fixed-size, which saves ~115 MB per head that nothing was using. A tiny job's
-  head still needs ~1.4 GB; that is the floor.
+- **A single-node kind cluster.** There are no extra worker nodes to eat memory or complicate local
+  setup.
+- **One Ray cluster at a time.** The laptop runs either training or serving, never both together,
+  unless a specific demo tests multi-tenancy with tiny clusters.
+- **A tiny default model.** Training uses `prajjwal1/bert-tiny` (about 4 million parameters) so a
+  full run finishes in a couple of minutes instead of hours. DistilBERT is included as an opt-in
+  profile.
+- **A minimal monitoring stack.** Prometheus and Grafana idle at around 0.3 GB and can be switched
+  off before heavy training runs.
+- **Trimming hidden framework overhead.** Even Ray's background processes were audited. Starting Ray
+  head nodes with `--no-monitor` turns off an unused autoscaler process and saves about 115 MB per
+  head. Even then, a tiny job's head node still needs about 1.4 GB as a baseline.
 
-The peak, measured without page cache, was 6.9 GiB for training, 7.01 GiB with monitoring on, and
-6.84 GiB for the full end-to-end test suite (which briefly runs three small clusters at once during
-the GPU test). The budget was ~7 GiB.
+Measured honestly without kernel page cache, peak memory reached 6.9 GiB during training, 7.01 GiB
+with monitoring turned on, and 6.84 GiB during the full end-to-end test suite (which briefly runs
+three small clusters at once in the GPU test). The target budget was 7 GiB.
 
 ![Memory budget breakdown](docs/diagrams/memory-budget.svg)
 
-The breakdown explains why the budget is tight. The Ray head is the single biggest line item, larger
-than both training workers combined, because it carries the driver, the Global Control Store, the
-dashboard and its agents whether the job is tiny or not. That is a fixed cost per Ray cluster, and it
-is why the platform runs one cluster at a time on this machine: a second job is not "one more model",
-it is another ~1.4–2.8 GiB head.
+That breakdown reveals something surprising. The Ray head node is the single biggest memory consumer
+on the machine, heavier than both training workers combined. Even when no training runs on the head,
+it still holds the driver process, Ray's Global Control Store, the dashboard, and its background
+agents. That is a fixed tax you pay for every Ray cluster. On a laptop, spinning up a second job is
+not just loading one more model. It means paying another 1.4 to 2.8 GiB just for a second head node.
 
-Measuring memory honestly took some care. A container's raw memory usage includes the kernel's page
-cache, which balloons when the dataset is read and is reclaimable, so it overstates real pressure. The
-numbers here are `memory.current − active_file − inactive_file` from the node's cgroup: memory that
-actually has to fit, not cache the kernel would hand back under pressure.
+Measuring memory accurately also took care. Raw container memory numbers (like `docker stats`)
+include the Linux kernel's file cache, which grows whenever a job reads a dataset and can be freed
+at any time. Including it makes memory pressure look 0.3 to 0.4 GB worse than it really is. Every
+memory number in this article reads `memory.current - active_file - inactive_file` straight from the
+node's cgroup, measuring only the memory that truly cannot be reclaimed.
 
 ## Architecture
 
 ![System architecture](docs/diagrams/architecture.svg)
 
-The platform is a small set of components, each with one job:
+The platform is made of small, focused pieces, each with a single responsibility.
 
-- **`rkp` CLI / SDK**: a thin HTTP client exposing `submit`, `status`, `logs`, `cancel`, `list`,
-  `cost`, and `serve` commands.
-- **platform_api (FastAPI)**: maps an API key to a team and namespace, builds Ray custom resources
-  from a validated `JobSpec`, ships the user's code in a ConfigMap, and serves `/metrics` and
-  `/cost`.
-- **Admission**: checks each job or service against the team's `ResourceQuota` *before* creating
-  anything. A job that doesn't fit waits in a per-team queue rather than producing Pending pods; a
-  service gets a 409 instead.
-- **Job registry (SQLite)**: keeps job history after the custom resources are deleted, and is the
-  source of queue-time and cost metrics.
-- **Reconciler**: a 5-second loop that syncs RayJob status into the registry with timestamps, keeps
-  driver logs, deletes finished RayJobs, and admits queued jobs.
-- **KubeRay operator**: turns `RayJob` / `RayService` resources into Ray head and worker pods and
-  tears them down.
-- **Team namespaces**: each team gets a `ResourceQuota` (CPU, memory, simulated GPU) and a
-  `LimitRange`.
-- **`/shared` hostPath**: dataset cache and checkpoints that outlive any pod.
-- **Prometheus + Grafana**: optional monitoring surfacing Ray metrics, API metrics, and quota usage.
+- **`rkp` CLI and SDK.** A thin HTTP client that lets users run `submit`, `status`, `logs`,
+  `cancel`, `list`, `cost`, and `serve` commands from the terminal or Python.
+- **`platform_api` (FastAPI).** Turns a caller's API key into a team and Kubernetes namespace,
+  validates the requested job settings, builds Ray custom resources, packages user code into a
+  ConfigMap, and exposes `/metrics` and `/cost`.
+- **Admission controller.** Checks every new job or service against the team's `ResourceQuota`
+  *before* creating anything in Kubernetes. If a job does not fit yet, it waits in a per-team queue
+  instead of spawning stuck Pending pods. If a serving deployment does not fit, the API returns an
+  HTTP 409 right away.
+- **Job registry (SQLite).** Keeps a permanent record of every job, its timestamps, and its logs
+  long after the temporary Kubernetes resources are deleted. This is what powers queue-time and cost
+  metrics.
+- **Reconciler.** A background loop that runs every 5 seconds. It syncs live RayJob state into
+  SQLite, copies driver logs when a job finishes, deletes completed RayJobs, and admits the next
+  waiting job from the queue.
+- **KubeRay operator.** Watches `RayJob` and `RayService` objects in Kubernetes, creates the Ray
+  head and worker pods, and cleans them up afterward.
+- **Team namespaces.** Each team gets its own Kubernetes namespace (`team-a`, `team-b`) protected by
+  a `ResourceQuota` (CPU, memory, and GPU limits) and a `LimitRange`.
+- **`/shared` hostPath.** A shared folder on the node that holds cached datasets and training
+  checkpoints so they survive pod restarts.
+- **Prometheus and Grafana.** An optional monitoring stack that collects metrics from Ray, the API,
+  and Kubernetes quotas.
 
-Two structural choices deserve emphasis. First, the API (not the user) creates every Kubernetes
-object, and the RayJob is the root of everything a job owns: the code ConfigMap carries an owner
-reference to its RayJob, and KubeRay owns the RayCluster and the submitter it creates. So when the
-reconciler deletes a finished RayJob, everything downstream is garbage-collected by the cluster
-itself. Second, nothing durable lives in Kubernetes: CRs are working state, and the registry
-is the record. That split is what makes queue-time and cost metrics possible after the CRs are gone.
+Two design choices make the whole architecture clean. First, users never talk to Kubernetes
+directly. The API creates everything, and the `RayJob` is the root owner of every resource tied to a
+run. The code ConfigMap has an owner reference pointing to its `RayJob`, and KubeRay owns the
+RayCluster and submitter pod. When the reconciler deletes a finished `RayJob`, Kubernetes garbage
+collection sweeps away everything underneath it automatically. Second, nothing permanent lives in
+Kubernetes. Custom resources hold live working state, while SQLite holds history. That separation is
+what lets the platform keep accurate queue times and billing reports even after every pod is gone.
 
 ## How a job flows
 
-A real run of the Phase 2 smoke test tells the story:
+To see the platform in action, here is a real run of a simple smoke test that runs six tiny tasks
+across two worker pods.
 
 ```console
 $ rkp submit --team team-a workloads/hello.py
@@ -128,37 +150,41 @@ $ rkp logs 0e639b3a | grep -v '^20'
 task 0 ran on rkp-0e639b3a-vqh2s-cpu-worker-z8ngf
 task 1 ran on rkp-0e639b3a-cpu-worker-27wsm
 hello from rkp
-$ rkp cancel <id>          # deletes the RayJob, state → CANCELLED
+$ rkp cancel <id>          # deletes the RayJob and sets state to CANCELLED
 $ rkp status <id> -t team-b
 error: HTTP 403: job <id> belongs to another team
 ```
 
 ![Job lifecycle](docs/diagrams/job-lifecycle.svg)
 
-Step by step:
+Here is what happens behind the scenes from start to finish.
 
-1. The CLI sends the spec to `POST /jobs` with the team's API key.
-2. The API resolves the key to a team and namespace, **never from the request body**, so a caller
-   cannot place work in someone else's namespace by asking nicely. It validates the `JobSpec` and
-   writes a `SUBMITTED` row.
-3. The API creates a `RayJob` in the team's namespace. KubeRay starts a RayCluster (head plus
-   workers), runs the entrypoint, then shuts the cluster down (`shutdownAfterJobFinishes`).
-4. The reconciler records each state change. Queue time is defined as `started_at − submitted_at`,
-   using Ray's own start timestamp (not an API-side guess), so it reflects real scheduling delay.
-5. When the job ends, the reconciler copies the driver logs into SQLite and deletes the RayJob;
-   owner references remove the cluster, the submitter and the code ConfigMap.
+1. The CLI sends your script and resource settings to `POST /jobs` along with the team's API key.
+2. The API looks up the key to find the team and namespace. It **never** reads the namespace from
+   the request body, so no one can sneak jobs into another team's space. It validates the spec and
+   saves a `SUBMITTED` row in SQLite.
+3. The API creates a `RayJob` in the team's namespace. KubeRay boots a fresh RayCluster (head plus
+   workers), runs the script, and shuts the cluster down when finished (`shutdownAfterJobFinishes`).
+4. The reconciler records every state transition. Queue time is calculated as
+   `started_at - submitted_at` using Ray's own start timestamp rather than when the 5-second poll
+   happened to notice, keeping wait times accurate even for short jobs.
+5. Once the job finishes, the reconciler copies the driver logs into SQLite and deletes the
+   `RayJob`. Kubernetes owner references automatically remove the cluster, submitter pod, and code
+   ConfigMap.
 
-Most of the 40 seconds spent in PENDING is pod start-up for the head and workers on two cores. That
-is the price of the one-cluster-per-job decision, and it is paid once per job, not per epoch.
+Notice that the job spent about 40 seconds in `PENDING`. Almost all of that time is Kubernetes
+starting the head and worker pods on two CPU cores. That start-up wait is the price of giving every
+job its own isolated Ray cluster, and you pay it once per job rather than once per epoch.
 
 ## Distributed training and fault tolerance
 
-The training workload is a sentiment classifier on an Amazon reviews subset (about 4k train / 1k
-eval). `TorchTrainer` runs two workers on the CPU `gloo` backend, with `torch.set_num_threads(1)`
-per worker so they don't fight over two physical cores.
+Next comes a real ML workload, fine-tuning a sentiment classifier on an Amazon reviews dataset
+(about 4,000 training examples and 1,000 evaluation examples). Ray Train's `TorchTrainer` splits the
+work across two workers using PyTorch's CPU `gloo` backend. Each worker runs
+`torch.set_num_threads(1)` so the two workers do not fight each other over two physical CPU cores.
 
 ```console
-$ make data      # once: download + tokenize; training pods never hit the network
+$ make data      # once, downloads and tokenizes data so training pods never hit the network
 $ rkp submit --team team-a workloads/train --script train.py -- --profile tiny --epochs 2
 [    0s] SUBMITTED
 [    6s] PENDING
@@ -169,138 +195,162 @@ $ rkp logs <id> | grep 'rank 0'
 [rank 0] {'epoch': 2, 'train_loss': 0.2303, 'eval_loss': 0.3455, 'eval_accuracy': 0.853, 'epoch_seconds': 35.7}
 ```
 
-![Ray dashboard during training: head + 2 workers](docs/screenshots/phase-9/ray-dashboard-training-nodes.jpg)
+![Ray dashboard during training with head and 2 workers](docs/screenshots/phase-9/ray-dashboard-training-nodes.jpg)
 
-Mid-run, the Ray dashboard shows both workers at about 97% CPU each, with the head holding the
-driver: two physical cores, two busy workers, nothing left on the table.
+Looking at the Ray dashboard mid-run, both workers sit right at 97% CPU while the head coordinates
+the driver. Two physical cores, two saturated workers, and zero wasted capacity.
 
-Where does the time go? Breaking one recorded run down from the registry timestamps and the
-per-epoch log lines:
+Breaking down a 2-minute-13-second run from registry timestamps and epoch logs shows exactly where
+the wall-clock time goes.
 
 ![Where a training job's time goes](docs/diagrams/job-timing.svg)
 
-About a quarter of the job is Ray cluster start-up, before any user code runs. That's the bill for
-one RayCluster per job, and it's the main argument for the alternative, a long-lived shared cluster.
-On this hardware the trade is worth it: the start-up buys complete isolation and nothing idling
-between jobs. On a busy production cluster with short jobs the balance shifts, and warm pools or a
-shared cluster with per-team Ray namespaces start to look better.
+Roughly a quarter of the job goes to starting the Ray cluster before user code even begins. That is
+the classic trade-off of ephemeral clusters. On a laptop, paying 33 seconds of start-up buys total
+team isolation and zero idle memory between runs. On a busy production cluster full of short jobs,
+you would likely add warm pools or a shared cluster with per-team Ray namespaces.
 
-Fault tolerance has two layers:
+Real training jobs also need to survive crashes. The platform handles failures at two levels.
 
 | Failure | Handled by | Effect |
 |---|---|---|
-| A worker pod dies mid-epoch | Ray Train `FailureConfig(max_failures=3)` | Worker group restarts, training resumes from the last checkpoint, job stays RUNNING |
-| The whole job crashes | RayJob `backoffLimit` | New cluster, same `storage_path`, resumes from the checkpoint |
-| A user cancels | API deletes the RayJob CR | Operator tears down all pods; state becomes CANCELLED |
+| A worker pod dies mid-epoch | Ray Train `FailureConfig(max_failures=3)` | The worker group restarts, training resumes from the last checkpoint, and the job stays RUNNING |
+| The whole job crashes | RayJob `backoffLimit` | KubeRay launches a fresh cluster using the same `storage_path` and resumes from the checkpoint |
+| A user cancels the job | API deletes the RayJob CR | The operator tears down every pod and marks the state CANCELLED |
 
 ![Fault tolerance](docs/diagrams/fault-tolerance.svg)
 
-The detail that makes this work is that the training loop always starts with
-`ray.train.get_checkpoint()` and restores the model, **optimizer**, and **epoch counter**, not just
-the weights. Restoring only the weights would silently rewind the learning-rate schedule and re-run
-finished epochs. Done this way, a crash costs at most one epoch. The end-to-end suite checks the
-mechanism: it kills a worker pod once the first checkpoint exists and asserts that the job resumes
-from it and succeeds. A recorded chaos run measured the cost: the kill landed during epoch 2, rank 1
-saw a gloo "connection reset", Ray Train logged "Error count: 1 (max allowed: 3)", restarted the
-worker group from the epoch-1 checkpoint, and finished at 85.6% accuracy in about 2m50s, versus
-~2m27s without the kill. That's the partial epoch plus a restart, which is exactly the design claim.
+One subtle detail makes recovery work properly. At the start of every run, the training script calls
+`ray.train.get_checkpoint()` and restores not only the model weights, but also the **optimizer
+state, learning-rate schedule, and epoch counter**. If you only restored the weights, the learning
+rate would silently reset and the job would re-run epochs it already finished. With full state
+restored, a crash costs at most one partial epoch.
+
+To prove this works rather than assuming it does, the end-to-end test suite runs a chaos test. As
+soon as the epoch-1 checkpoint appears on disk, a script force-deletes one of the worker pods right
+in the middle of epoch 2. In a recorded chaos run, rank 1 hit a `gloo` connection reset, Ray Train
+logged `Error count: 1 (max allowed: 3)`, restarted the worker group from the epoch-1 checkpoint,
+and finished epoch 2 at **85.6% accuracy in about 2m50s**, compared to roughly 2m27s with no crash.
+Only the interrupted partial epoch and restart time were lost.
 
 ## Admission control and multi-tenancy
 
 ![Admission flow](docs/diagrams/admission-flow.svg)
 
-Isolation and fairness are two different problems, and the platform solves both at the API layer
-rather than in the scheduler.
+Multi-tenancy has two separate jobs, **isolation** and **fairness**, and this platform enforces both
+in the API before anything touches the cluster.
 
-**Isolation.** Every API call is scoped to the namespace of the caller's key, so team-b gets a 403
-on team-a's jobs. When the API runs in-cluster, RBAC limits its ServiceAccount to `ray.io` resources
-in `team-*` namespaces, so even a compromised API couldn't touch anything else. One caveat: in this
-laptop setup the API runs on the host with the developer's kubeconfig, so that RBAC boundary is
-verified by `kubectl auth can-i --as` checks in the end-to-end suite rather than exercised by the
-running API.
+**Isolation.** Every API request is locked to the namespace of the caller's API key, so `team-b`
+gets an immediate `403` if it tries to view, read logs from, or cancel a `team-a` job. When the API
+runs inside Kubernetes, RBAC restricts its ServiceAccount strictly to `ray.io` resources inside
+`team-*` namespaces so even a compromised API could not touch system namespaces or secrets. One
+honest note about local development. On the laptop, the API runs on the host using the developer's
+kubeconfig, so those RBAC boundaries are verified directly in the test suite using
+`kubectl auth can-i --as` checks.
 
-**Fairness.** Each team has a hard `ResourceQuota` (2 CPU / 4 GiB of requests), and the node is
-sized so the sum of the quotas is no more than allocatable. The interesting part is *how* the quota
-is enforced. The Admitter checks `used + new request` against the quota **before** creating
-anything:
+**Fairness.** Each team gets a hard `ResourceQuota` of 2 CPUs and 4 GiB of memory requests, sized so
+all team quotas together never exceed what the node can provide. The interesting part is *how* the
+API enforces that limit. Kubernetes normally checks quotas one pod at a time, which is dangerous for
+Ray. A `RayJob` is a gang of pods (head, workers, and submitter). If two jobs both grab their head
+pods first and fill the quota, neither job has room left for its workers and both deadlock.
 
-- A job that fits is admitted immediately and becomes a RayJob.
-- A job that doesn't fit **yet** is stored `QUEUED` in the registry: a FIFO per-team queue with no
-  Kubernetes objects involved, hence no Pending pods squatting on the cluster. The reconciler
-  admits the first queued job as soon as usage drops.
-- A job bigger than the team's whole quota can never fit, so it gets a 422 **with the numbers** and
-  nothing is created.
-- A service gets a 409 while the quota is busy; `rkp serve create` retries it every 3 seconds for up
-  to two minutes precisely because a finished job's pods take a few seconds to terminate and hand
-  quota back.
+To prevent that, the API's Admitter checks `current usage + full job request` before creating a
+single Kubernetes object.
 
-Usage is counted the way Kubernetes itself counts pods for quota: admitted work in the registry,
-plus the requests of pods that are still terminating for finished jobs or deleted services. That
-closes the hand-over gap: a finished job whose head pod is still terminating keeps its quota until
-the pod is really gone, so two jobs never briefly share one team's allocation. (This wasn't the
-original design; how the gap was found is in "Lessons learned" below.)
+- If the whole job fits, it is admitted right away and becomes a `RayJob`.
+- If it does not fit yet, it stays `QUEUED` inside SQLite in a per-team FIFO queue. Nothing is
+  created in Kubernetes, so no Pending pods clutter the cluster. As soon as capacity frees up, the
+  reconciler admits the oldest waiting job.
+- If a job is larger than the team's entire quota, it can never fit. The API rejects it immediately
+  with an HTTP `422` showing the exact numbers.
+- If a team tries to start a long-running inference service while its quota is full, the API returns
+  a `409` instead of queueing it. The `rkp serve create` command automatically retries transient
+  `409` responses every 3 seconds for up to two minutes while a just-finished training job's pods
+  are still shutting down.
+
+Usage is counted the exact same way Kubernetes counts it, combining admitted jobs in the registry
+with any pods from recently finished work that are still terminating. That closes a tricky race
+condition between the API and Kubernetes, which we will unpack in the lessons learned section below.
 
 ![Multi-tenancy](docs/diagrams/multi-tenancy.svg)
 
-The noisy-neighbour demo floods team-a, then submits a single team-b job. Measured: team-a's own
-queue time went 34s → 137s → 244s as its queue backed up behind its quota, while team-b's stayed at
-34s (the same as on an idle cluster), and its job succeeded. The flood cost the attacker's team
-its own latency and nobody else's. The natural next step is [Kueue](https://kueue.sigs.k8s.io/) for
-proper admission queues, fair sharing and preemption.
+To test fairness under pressure, the noisy-neighbour demo floods `team-a` with three back-to-back
+jobs while `team-b` submits a single job at the same time. The results were clean. `team-a`'s queue
+times grew with each job it piled on (**34s, then 137s, then 244s**), while `team-b`'s wait time
+stayed flat at **34s** (identical to an empty cluster) and finished while two of `team-a`'s jobs
+were still waiting in line. Flooding the cluster hurt only the noisy team. In production, the
+natural upgrade here is [Kueue](https://kueue.sigs.k8s.io/) for native cluster queues, fair sharing,
+and preemption.
 
 ## Inference with autoscaling
 
 ![Serving and autoscaling](docs/diagrams/serving-autoscaling.svg)
 
-`POST /services {"name": "sentiment", "job_id": "<training job>"}` serves the latest checkpoint of a
-SUCCEEDED training job as a `RayService` with
-`autoscaling_config: {min_replicas: 1, max_replicas: 3, target_ongoing_requests: 2}`. The
-checkpoint is loaded read-only; the replicas scale inside one fixed 2-CPU worker pod, and the
-service counts against the team quota like any other work.
+Training a model is only half the story. Teams also need an easy way to deploy it. Sending
+`POST /services {"name": "sentiment", "job_id": "<training job>"}` (or running `rkp serve create`)
+takes the latest checkpoint from a succeeded training job and deploys it as a `RayService` behind a
+`POST /predict` endpoint.
 
-A load test ramping from 1 to 20 concurrent clients showed replicas going **1 → 3** under load and
-back to 1 roughly 38 seconds after the load stopped. p50 latency was 12 ms with 1 client and
-205–210 ms with 20. Throughput was capped at about 90–94 req/s, and the interesting finding is
-*where* the cap is: the single Serve HTTP proxy, running at 100% of one core. The replicas were not
-saturated; the front door was. During a 20-client burst the proxy actor sat at 100% of a core and the
-head container at 98% of its 1-CPU limit, while each replica used only 27–36%. Throughput stayed at
-roughly 80–95 req/s whether one replica or three were running, so the extra replicas absorbed queued
-requests rather than adding capacity. bert-tiny inference takes a few milliseconds, so a single
-Python proxy saturates first. Making replicas count would take heavier per-request work (DistilBERT, or
-`@serve.batch`), several proxies behind a real load balancer instead of a port-forward, and a head with
-more than one CPU. A second run on a different day reproduced the result end-to-end: 1 → 3 → 1 (down
-after 40 s), p50 205 ms at 20 clients, ~94 req/s, zero errors.
+The deployment loads the checkpoint read-only and configures Ray Serve autoscaling with
+`min_replicas: 1`, `max_replicas: 3`, and `target_ongoing_requests: 2`. All replicas run inside one
+fixed 2-CPU worker pod so we avoid slow pod starts on the laptop, and the service counts against the
+team's quota just like any training job.
 
-| Idle: 1 replica | Under 20 clients: 3 replicas |
+To test autoscaling, a load-testing script ramped traffic from 1 up to 20 concurrent clients and
+then stopped. Replicas scaled smoothly from **1 to 3** under load and scaled **back down to 1**
+about 38 seconds after traffic stopped, handling 8,948 requests with zero errors. Median (p50)
+latency moved from **12 ms** at 1 client to **205 to 210 ms** at 20 clients.
+
+Then came the most interesting surprise of the serving experiment. Total throughput flattened out at
+roughly **80 to 95 requests per second** whether 1 replica or 3 replicas were running. Profiling
+showed why. The replicas were not saturated at all (each used only 27% to 36% CPU). The bottleneck
+was the **front door**. Because `kubectl port-forward` funnels all traffic into a single pod, Ray
+Serve's single Python HTTP proxy (`ray::ProxyActor`) on the 1-CPU head sat pinned at **100% of a
+core**, with the head container at 98% of its CPU limit. Because `bert-tiny` takes only a few
+milliseconds per prediction, the HTTP proxy ran out of CPU before the model replicas did.
+
+Autoscaling still did its job by spinning up replicas as in-flight requests backed up, and a second
+run on another day reproduced the exact same pattern (1 to 3 and back to 1 after 40 seconds, 205 ms
+p50 at 20 clients, ~94 req/s, zero errors). To make extra replicas actually multiply throughput, you
+would need heavier per-request compute (like DistilBERT or `@serve.batch`), multiple HTTP proxies
+behind a real load balancer instead of a port-forward, and a head node with more than 1 CPU.
+
+| Idle at 1 replica | Under 20 clients at 3 replicas |
 |---|---|
 | ![Serve at 1 replica](docs/screenshots/phase-9/ray-dashboard-serve-1-replica.jpg) | ![Serve at 3 replicas](docs/screenshots/phase-9/ray-dashboard-serve-3-replicas.jpg) |
 
-Creating a service takes 30–45 seconds from `POST /services` to RUNNING, most of it KubeRay
-starting the head and worker pods. That is the same per-job start-up cost as training, paid once
-per service.
+Creating a service takes 30 to 45 seconds from `POST /services` to `RUNNING`, mostly spent booting
+the head and worker pods. Just like training, that start-up cost is paid once when the service
+launches.
 
 ## Observability and cost
 
 ![Observability and cost](docs/diagrams/observability-cost.svg)
 
+Without visibility, a shared platform is a black box. Prometheus scrapes three sources (the API, Ray
+pods, and `kube-state-metrics`) and feeds a provisioned Grafana dashboard called `rkp platform`.
+
 | Metric | Source | Question it answers |
 |---|---|---|
 | `rkp_jobs_total{team,state}` | API | How many jobs succeed or fail per team? |
-| `rkp_job_queue_seconds{team}` | API (registry timestamps) | Is a team starved? |
+| `rkp_job_queue_seconds{team}` | API (registry timestamps) | Is a team being starved? |
 | `rkp_job_runtime_seconds{team}` | API | How long do jobs actually run? |
-| `ray_node_cpu_utilization`, Serve QPS / replicas | Ray | Are workers busy, and is autoscaling working? |
+| `ray_node_cpu_utilization`, Serve QPS and replicas | Ray | Are workers busy and is autoscaling working? |
 | `kube_resourcequota{namespace}` | kube-state-metrics | How close is each team to its quota? |
 
-The API's metrics are computed from the job registry at scrape time (a deliberate choice), since the
-custom resources are deleted after jobs finish. Prometheus scrapes the API, Ray and
-kube-state-metrics; Grafana shows the `rkp platform` dashboard. After the noisy-neighbour demo, the
-dashboard shows team-a's queue time stepping 34s → 141s → 246s while team-b's stays at 33s:
+Because finished `RayJob` objects are deleted right after completion, the API computes its
+Prometheus metrics directly from SQLite whenever Prometheus scrapes `/metrics`. That way numbers
+survive API restarts and always agree with `rkp list`. Replaying the noisy-neighbour demo with
+monitoring turned on makes the isolation obvious at a glance. `team-a`'s queue time climbs in clear
+steps from 34s to 141s to 246s, while `team-b`'s stays completely flat at 33s.
 
-![Grafana: queue time per team during the noisy-neighbour demo](docs/screenshots/phase-7/grafana-noisy-neighbour-queueing.jpg)
+![Grafana queue time per team during the noisy-neighbour demo](docs/screenshots/phase-7/grafana-noisy-neighbour-queueing.jpg)
 
-**Cost** is where the registry earns its keep. `rkp cost --since 7d` computes pod requests × time
-held (for a job, from driver start to finish; for a service, from create to delete) multiplied
-by rates from a config file. From the recorded quickstart hour:
+**Cost tracking** is where the SQLite registry really pays off. Running `rkp cost --since 7d`
+multiplies each job's and service's requested CPU and memory by the exact time it held resources
+(driver start to finish for jobs, creation to deletion for services) using configurable rates in
+`config/rates.yaml`. Queued jobs hold no pods and cost nothing. Here is the real output from the
+recorded quickstart hour.
 
 ```console
 TEAM        JOBS  SVCS  CPU-HOURS   GB-HOURS       COST
@@ -309,264 +359,258 @@ team-b         0     0      0.000      0.000     0.0000 USD
 total                       0.089      0.204     0.0025 USD
 ```
 
-The arithmetic is unit-tested against registry rows, so the number an administrator bills a team
-with is the same one the tests assert.
+The billing math is unit-tested directly against fixed registry rows so the numbers shown to teams
+always match what the tests verify.
 
-**GPU awareness** is simulated honestly: there is no GPU on the laptop, so the node advertises a
-fake one (`example.com/gpu: 1`, exactly like a device plugin would), and `JobSpec.gpus: 1` adds a
-`gpu-sim` worker that holds it and starts Ray with a custom resource `{"sim_gpu": 1}`. The
-scheduling behaviour is real even though the device is not: team-b's GPU job sat Pending for
-**150 seconds** (`Insufficient example.com/gpu`, shown in `rkp status`) while team-a held the only
-GPU, and team-b's CPU job finished in 36s meanwhile. What the demo shows is the *contention
-mechanics*: exclusive device scheduling, quota accounting per team, and a status message that
-tells the user why the job is waiting.
+**GPU awareness** starts honestly on the laptop. There is no physical GPU, so the cluster patches
+the node to advertise one simulated GPU (`example.com/gpu: 1`), the exact mechanism a real NVIDIA
+device plugin uses. Asking for `gpus: 1` adds a dedicated `gpu-sim` worker group that claims that
+resource and advertises `{"sim_gpu": 1}` inside Ray.
 
-![Grafana: simulated GPUs used vs quota during the contention demo](docs/screenshots/phase-8/grafana-gpu-contention-quota.jpg)
+Even though the chip is fake, the Kubernetes scheduling behavior is 100% real. Each team's quota
+allows 1 GPU while the node has only 1 total, so two teams contend for the same device. When
+`team-a` held the GPU, `team-b`'s GPU job sat `PENDING` for **150 seconds** with `rkp status`
+showing the exact scheduler reason (`Insufficient example.com/gpu`). Meanwhile, a regular CPU job
+from `team-b` submitted at the exact same moment sailed past and finished in **36 seconds**.
+
+![Grafana simulated GPUs used vs quota during the contention demo](docs/screenshots/phase-8/grafana-gpu-contention-quota.jpg)
 
 ## From a simulated GPU to a real one
 
-The simulated GPU proves the scheduling mechanics, but it leaves an obvious question open: does the
-same platform run a real GPU job without changes? Answering it meant renting one, briefly. This is
-the story of that run, including the parts that didn't go to plan, because most of the work turned
-out to be getting a GPU at all.
+Simulating a GPU proves the scheduling logic, but one big question still hangs in the air. Does the
+exact same platform run a real GPU job without changing the code? Answering that meant renting a
+real cloud GPU for an hour. Here is what actually happened, including the bumps along the way,
+because most of the real-world effort turned out to be getting a GPU running at all.
 
-**Getting permission (a week).** A new AWS account has a quota of **0 vCPUs** for GPU (G-family)
-instances. The request for 4 vCPUs, enough for exactly one g4dn.xlarge with a single NVIDIA T4, went
-in on 27 November and was denied the next day with AWS's standard "ramp up gradually" reply. An
-appeal explaining the use case (one instance, one session of a few hours, torn down the same day,
-behind a $5 budget alert) was granted on 29 November.
+**Getting permission took a week.** A new AWS account starts with a quota of **0 vCPUs** for
+G-family GPU instances. A request for 4 vCPUs (just enough for one `g4dn.xlarge` with a single
+NVIDIA Tesla T4) went in on 27 November and was rejected the next day with AWS's standard "ramp up
+gradually" response. An appeal explaining the exact plan (one instance, one short session, same-day
+teardown, guarded by a $5 budget alert) was approved on 29 November.
 
-**Preparing without a GPU.** Everything that could be built locally was, before any money was at
-stake. One switch, `RKP_GPU=sim|nvidia`, decides the Kubernetes resource name (`example.com/gpu` or
-`nvidia.com/gpu`), how Ray is started (`sim_gpu` custom resource or Ray's built-in `GPU`), the worker
-group name and the image. `make image-gpu` builds a CUDA variant of the runtime image (Ray's CUDA base
-plus torch 2.15, which only ships CUDA 13 wheels and therefore needs an NVIDIA driver of 580 or newer).
-`train.py --gpu` moves the model to the device, and keeps the all-reduced statistics tensor on the GPU,
-because NCCL only reduces CUDA tensors. The kind regression suite stayed green with the CPU path
-unchanged.
+**Preparing everything before spending a cent.** Before launching anything in the cloud, all the
+real-GPU wiring was built and tested locally. A single environment switch, `RKP_GPU=sim|nvidia`,
+selects the Kubernetes resource name (`example.com/gpu` vs `nvidia.com/gpu`), how Ray starts
+(`sim_gpu` vs Ray's native `GPU`), the worker group name, and the container image. `make image-gpu`
+builds a CUDA variant of the runtime image (Ray's CUDA base plus PyTorch 2.15, which requires CUDA
+13 and NVIDIA driver 580 or newer). Adding `--gpu` to `train.py` moves the model to CUDA and keeps
+the all-reduced metrics tensor on the GPU because NCCL only reduces CUDA tensors. The local kind
+test suite stayed green with the CPU path untouched.
 
-For the cloud side, the choice was deliberately boring: **one EC2 instance running single-node k3s**,
-not a managed EKS cluster. One machine is one thing to delete. There is no control-plane fee, no node
-group and no VPC work, and like kind it is a single node, so the hostPath mounts for data and
-checkpoints work unchanged. Four scripts cover the lifecycle: `up.sh` (key pair, a security group
-open to SSH from one IP, the instance), `bootstrap.sh` (k3s with NVIDIA as the default container
-runtime, the NVIDIA device plugin, KubeRay, the CUDA image, data, teams, and a GPU smoke test),
-`ssh.sh` and `down.sh`. Two safety nets sit under them: the instance **powers itself off after 4
-hours, and power-off means terminate**, and `down.sh` finds everything by tag and refuses to report
-success unless nothing is left.
+For the cloud environment, the setup stayed deliberately simple, **one EC2 instance running
+single-node k3s** instead of a managed EKS cluster. One machine means one thing to delete, no EKS
+control-plane fee, no VPC plumbing, and the exact same single-node `hostPath` layout as kind. Four
+scripts handle everything (`up.sh`, `bootstrap.sh`, `ssh.sh`, and `down.sh`), backed by two safety
+nets. The instance **automatically powers off and terminates after 4 hours**, and `down.sh` checks
+every tagged resource at the end and refuses to print `clean` if anything remains.
 
-**No capacity (a Thursday).** Permission is not the same as availability. On Thursday 3 December
-at 10:30 CET, every launch was refused with `InsufficientInstanceCapacity`, for the g4dn.xlarge and
-for the g6.xlarge fallback (an L4 GPU), in all three Frankfurt availability zones. `up.sh` gained a
-list of instance types and a retry window, a two-hour retry loop ran without luck, and the run was
-called off. Nothing had started, so nothing was billed.
+**Hitting zero capacity on Thursday.** Having quota does not guarantee an available GPU. On Thursday
+3 December at 10:30 CET, every launch attempt in all three Frankfurt availability zones failed with
+`InsufficientInstanceCapacity`, both for `g4dn.xlarge` (T4) and the `g6.xlarge` fallback (L4). After
+adding multi-type retries and running a two-hour retry loop with no luck, I stopped the run. Because
+no instance started, nothing was billed.
 
-A tempting shortcut turned out to be useless. EC2's *Spot placement score* rates each zone from 1 to
-10 for how likely a request is to succeed, and every type scored 1 everywhere. But for an account
-with no Spot history the score is capped by the account's Spot quota, and this account's GPU Spot
-quota is 0. So the score said "1" whatever the real capacity was. The real test is simply to try:
-a refused launch costs nothing.
+One AWS metric turned out to be a red herring. EC2's *Spot placement score* rates zones from 1 to 10
+to predict launch success, and every zone showed `1`. For an account with no Spot history, AWS caps
+that score by the account's Spot quota, which was 0 for GPUs. The score would always read `1` no
+matter how many on-demand GPUs were free. The only real way to know is to try launching, since failed
+launches are free.
 
-**Saturday morning: launched on the first try.** The retry was planned for a weekend morning, when
-European demand is lowest. On Saturday 5 December the scores were still 1 everywhere, and the
-g4dn.xlarge launched on the first attempt at 08:09 CET.
+**Saturday morning launched on the first try.** Weekend mornings are the quietest window for
+European cloud demand. On Saturday 5 December, the placement scores still read `1` everywhere, yet
+`g4dn.xlarge` launched on the very first attempt at 08:09 CET.
 
-**Then the disk filled up.** The first bootstrap died while unpacking the CUDA image: `no space left
-on device`. The Deep Learning AMI already uses about half of the 100 GB root disk, and building the
-multi-gigabyte CUDA image needed about 30 GB of working space on top (Docker's build cache alone
-reached 29.8 GB). Meanwhile a g4dn comes with a **115 GB
-local NVMe disk that nothing was using**. It is wiped when the instance stops, which is irrelevant
-for a machine that lives for one session. `bootstrap.sh` now bind-mounts Docker's image store onto
-it. The second attempt then failed differently (`content digest ... not found`): Docker's build
-cache lives elsewhere and still pointed at the layers that had just been deleted, so the fix also
-clears that cache. The third attempt passed. All three attempts together took about 40 minutes of
-the session, which is a fair summary of cloud GPU work: the training was the quick part.
+**Then the root disk filled up.** The first bootstrap crashed while building the CUDA image with
+`no space left on device`. The Deep Learning AMI already eats about half of the 100 GB root volume,
+and building the large CUDA image needed another 30 GB on top (Docker's build cache alone hit 29.8
+GB). Meanwhile, a `g4dn.xlarge` comes with a **115 GB local NVMe scratch disk sitting completely
+empty**. It gets wiped on shutdown, which is perfect for a one-hour test box. `bootstrap.sh` was
+updated to bind-mount Docker's image store onto that NVMe disk. The second attempt failed with
+`content digest ... not found` because BuildKit's old cache pointed to moved layers, so the script
+now clears that cache too. The third attempt succeeded. All three attempts took about 40 minutes of
+the session, which is an honest snapshot of real cloud GPU engineering where environment setup takes
+longer than training.
 
 ### What the screenshots show
 
 ![Bootstrap highlights](docs/screenshots/phase-8/aws-gpu-01-bootstrap.jpg)
 
-**Setup.** The bootstrap's highlights, in order. The driver check finds a **Tesla T4 with 15 GB**
-and driver 620.70, comfortably above the 580 that CUDA 13 needs. Docker's image store moves to the
-NVMe disk (109 GB free there, against 44 GB on the root disk). The NVIDIA device plugin makes the
-node report `allocatable nvidia.com/gpu: 1`. The CUDA image builds (torch `2.15.0+cu132`), and the
-two team namespaces get their quotas, now counted in `nvidia.com/gpu` instead of the simulated
-resource.
+**Setup.** Highlights from the successful bootstrap. The driver check confirms a **Tesla T4 with 15
+GB** and driver 620.70, well above the 580 minimum for CUDA 13. Docker moves to the NVMe disk (109
+GB free compared to 44 GB on root). The NVIDIA device plugin advertises `allocatable nvidia.com/gpu: 1`,
+the CUDA image builds with PyTorch `2.15.0+cu132`, and both team namespaces receive quotas counted
+in real `nvidia.com/gpu`.
 
 ![GPU smoke pod](docs/screenshots/phase-8/aws-gpu-02-smoke-test.jpg)
 
-**The smoke test** is the moment of truth before any Ray job: a throwaway pod that requests one
-GPU, runs the CUDA image, and asks PyTorch what it sees. The answer is `2.15.0+cu132 CUDA 13.2
-Tesla T4 sm_75`, and the wheel's architecture list includes `sm_75`, the T4's compute capability,
-followed by a matrix multiplication on the GPU. If the driver, the container runtime or the wheel
-were wrong, this one-minute check would fail here, instead of deep inside a Ray job.
+**The smoke test.** Before touching Ray, a throwaway Kubernetes pod requests one GPU, runs the CUDA
+image, and checks what PyTorch sees. It prints `2.15.0+cu132 CUDA 13.2 Tesla T4 sm_75`, confirms the
+T4 architecture (`sm_75`) is supported by the wheel, and runs a quick matrix multiplication on the
+GPU. Catching a driver or wheel mismatch here takes one minute instead of failing deep inside a Ray
+job.
 
 ![The GPU as a Kubernetes resource](docs/screenshots/phase-8/aws-gpu-03-node-gpu.jpg)
 
-**The GPU as a Kubernetes resource**, captured while the DistilBERT job was running. The node offers
-4 CPUs, 16 GB of memory and **1 `nvidia.com/gpu`**. Under "Allocated resources" that one GPU is fully
-taken (1 of 1), by the job's GPU worker pod, listed below it. The last block is team-a's
-`ResourceQuota`: `requests.nvidia.com/gpu 1 / 1`. The per-team GPU quota from the simulated demo now
-applies to a real device without a single code change. The API's admission counts GPUs against this
-quota too, so a second team-a GPU job would wait as QUEUED until this one finished (that path is
-covered by the unit tests; it wasn't exercised on the instance).
+**The GPU inside Kubernetes.** Captured while DistilBERT was training. The node advertises 4 CPUs,
+16 GB of RAM, and **1 `nvidia.com/gpu`**. Under "Allocated resources", that GPU is 100% claimed (1
+of 1) by the job's GPU worker pod. At the bottom, `team-a`'s `ResourceQuota` shows
+`requests.nvidia.com/gpu 1 / 1`. The exact quota enforcement designed on a simulated GPU now guards
+real hardware with zero platform code changes.
 
 ![bert-tiny on the T4](docs/screenshots/phase-8/aws-gpu-04-tiny-job-t4.jpg)
 
-**The same training job, on the GPU.** It's submitted with the same `rkp submit` as on the laptop,
-asking for no CPU workers and one GPU worker. The controller requests `{'CPU': 1, 'GPU': 1}` from
-Ray, the worker reports `Moving model to device: cuda:0`, and the two epochs take **2.2s and 1.5s**,
-against 33.8s and 35.4s on the laptop's two CPU workers. Accuracy is 85.0%, against 85.3%: the
-same model and data, trained by one worker instead of two.
+**The same `bert-tiny` job on the T4.** Submitted with the same `rkp submit` command, requesting
+zero CPU workers and one GPU worker. Ray schedules `{'CPU': 1, 'GPU': 1}`, PyTorch prints
+`Moving model to device: cuda:0`, and the two epochs finish in **2.2s and 1.5s**, down from 33.8s
+and 35.4s on the laptop's two CPU cores. Accuracy lands at 85.0% versus 85.3% on CPU (same model
+and dataset, one worker instead of two).
 
-The end-to-end time tells a more modest story: **112 seconds** from submit to SUCCEEDED, against
-2m13s–2m27s on the laptop. The epochs got about 20 times faster, but `bert-tiny` is so small that
-cluster start-up, the driver and model loading dominate either way. A GPU only pays off when there is
-enough work to give it, which is what the second job is for.
+Look closely at the end-to-end time, though. Submit to `SUCCEEDED` took **112 seconds**, compared to
+2m13s to 2m27s on the laptop. Even though each epoch ran roughly 20 times faster, `bert-tiny` is so
+small that cluster startup, driver launch, and model loading still dominate total wall time. A GPU
+only earns its keep when you give it real work to chew on, which brings us to the second job.
 
 ![nvidia-smi during training](docs/screenshots/phase-8/aws-gpu-06-nvidia-smi-training.jpg)
 
-**`nvidia-smi` during the DistilBERT epoch.** DistilBERT has about 15 times as many parameters as
-`bert-tiny`, enough to keep a T4 busy: **99% utilisation, 63 of 70 W**, and 2.3 GB of the 15 GB of
-GPU memory. The only process on the GPU is `ray::RayTrainWorker`, the Ray Train worker inside the
-Kubernetes pod. The host's `nvidia-smi` sees the container's process directly, because the container
-shares the host's GPU driver.
+**`nvidia-smi` during DistilBERT.** DistilBERT has roughly 15 times as many parameters as
+`bert-tiny`, enough to push the T4 hard at **99% utilization, 63 W out of 70 W**, and 2.3 GB of its
+15 GB VRAM. The only GPU process is `ray::RayTrainWorker` running inside the Kubernetes pod, visible
+directly from the host because containers share the host GPU driver.
 
-![Ray dashboard: cluster view](docs/screenshots/phase-8/aws-gpu-05-ray-dashboard-cluster.jpg)
+![Ray dashboard cluster view](docs/screenshots/phase-8/aws-gpu-05-ray-dashboard-cluster.jpg)
 
-**The Ray dashboard, cluster view**, reached through an SSH tunnel. The job's Ray cluster has two
-nodes: the head (driver and coordination, 11% CPU) and the GPU worker (100% of its CPU, feeding the
-GPU at 99%, with 2.69 GB of GPU memory in use). One detail can mislead: the head also shows the GPU at
-99%. It's the same physical T4. k3s runs every pod with the NVIDIA runtime, and the CUDA base image's
-NVIDIA environment asks for the GPU, so every pod running this image *can see* it, and Ray reports
-the device's utilisation. Only the worker *requests* it (`nvidia.com/gpu: 1`),
-so only the worker is scheduled against it and only the worker uses it. A production cluster would
-use a `RuntimeClass` so pods that don't request a GPU can't see one.
+**Ray dashboard cluster view.** Opened through an SSH tunnel, the Ray cluster shows two nodes, the
+head (handling coordination at 11% CPU) and the GPU worker (100% CPU feeding the GPU at 99% with
+2.69 GB VRAM used). One visual quirk is worth noting. The head node also displays 99% GPU usage
+because both pods read the same physical T4. Because k3s uses the NVIDIA runtime by default and the
+CUDA image exposes GPU environment variables, every pod can *see* the device even though only the
+worker *requests* `nvidia.com/gpu: 1` and runs work on it. In production, a Kubernetes
+`RuntimeClass` keeps non-GPU pods from seeing GPUs at all.
 
-![Ray dashboard: jobs view](docs/screenshots/phase-8/aws-gpu-07-ray-dashboard-jobs.jpg)
+![Ray dashboard jobs view](docs/screenshots/phase-8/aws-gpu-07-ray-dashboard-jobs.jpg)
 
-**The jobs view** shows the same thing from Ray's side: one job, RUNNING for 1m13s, with the
-entrypoint the platform generated (`env -C /home/ray/rkp-code python train.py --gpu ...`). The `env -C`
-form is the fix from Phase 2 for KubeRay running entrypoints through a shell.
+**Ray dashboard jobs view.** Shows the live job running for 1m13s with the exact platform-generated
+command (`env -C /home/ray/rkp-code python train.py --gpu ...`), using the `env -C` wrapper built in
+Phase 2 to avoid KubeRay's shell-parsing quirks.
 
 ![DistilBERT on the T4](docs/screenshots/phase-8/aws-gpu-08-distilbert-job-t4.jpg)
 
-**DistilBERT, one epoch: 43 seconds, 92.5% accuracy**, and 156 seconds from submit to SUCCEEDED. On the
-laptop this profile is opt-in only, because two CPU cores would take far longer per epoch. The bigger
-model gains 7.5 points over `bert-tiny` on the same 1,000 held-out reviews, which is the real argument
-for the GPU: not running the small model faster, but making the better model practical.
+**DistilBERT finishes in 43 seconds.** One epoch hit **92.5% accuracy** and finished in 156 seconds
+end-to-end. On the laptop's two CPU cores, DistilBERT is too slow for fast iteration. Jumping from
+85.3% to 92.5% accuracy on the exact same 1,000 held-out reviews shows the real value of a GPU. It
+is not just about shaving seconds off a tiny model. It makes stronger models practical.
 
 ![Teardown](docs/screenshots/phase-8/aws-gpu-09-teardown-clean.jpg)
 
-**Teardown.** `down.sh` terminates the instance, deletes the security group and the key pair, then
-checks for anything still tagged for the project: no instances, security groups, volumes or key
-pairs. It prints **clean**. A separate check through the AWS API, across all 17 regions the account
-can use, found no instances, volumes, snapshots, images, IP addresses, NAT gateways, load balancers,
-EKS clusters, databases or S3 buckets.
+**Clean teardown.** `down.sh` terminated the instance, removed the security group and key pair, and
+verified that zero tagged instances, volumes, security groups, or keys remained before printing
+`clean`. A separate check across all 17 enabled AWS regions confirmed nothing was left behind.
 
-### The result, and the bill
+### The result and the bill
 
-| | Laptop (kind, 2 CPU workers) | AWS g4dn.xlarge (k3s, 1x T4) |
+| Metric | Laptop (kind, 2 CPU workers) | AWS g4dn.xlarge (k3s, 1x T4) |
 |---|---|---|
 | bert-tiny, time per epoch | 33.8s / 35.4s | **2.2s / 1.5s** |
 | bert-tiny, accuracy | 85.3% | 85.0% |
-| bert-tiny, submit → SUCCEEDED | 2m13s–2m27s | 112s |
+| bert-tiny, submit to SUCCEEDED | 2m13s to 2m27s | 112s |
 | DistilBERT, 1 epoch | not practical | **43s, 92.5%** |
 | GPU during training | none | 99%, 63 W / 70 W, 2.3 GB |
 
-The instance ran for **50.6 minutes** and cost **about $0.57**: $0.658 an hour for the instance plus
-a little for the disk and the public IP address. The platform code needed no changes at all: the
-same API, CLI, quotas, checkpoints and reconciler, with `RKP_GPU=nvidia` choosing the real resource
-names and the CUDA image. The two fixes the run did need, the disk and the build cache, were both in
-the bootstrap script, not in the platform.
+The entire cloud session lasted **50.6 minutes** and cost **about $0.57** ($0.658/hour for the
+instance plus pennies for disk and public IPv4). The platform itself needed zero code changes. The
+exact same API, CLI, quotas, checkpoints, and reconciler ran as-is with `RKP_GPU=nvidia`. The only
+fixes needed during the session were disk and build-cache tweaks in the bootstrap script.
 
 ## Key decisions and trade-offs
 
 | Decision | Alternative | Why |
 |---|---|---|
-| **One RayCluster per job** (RayJob) | One long-lived shared Ray cluster | Clean isolation, per-job sizing, nothing idling; at the cost of cluster start-up per job |
-| **API in front of K8s** | Give teams kubectl access | Enforces team scoping, hides YAML, keeps history |
-| **SQLite registry** | Read state from custom resources only | Resources are deleted after jobs finish; queue time and cost need durable timestamps |
-| **hostPath checkpoints** | MinIO / S3 | Equivalent on a single node and saves ~500 MB RAM; production would be S3 / GCS |
-| **`bert-tiny` default** | DistilBERT | The platform mechanics are the point, and it keeps iteration under 10 minutes on 2 cores |
-| **Pinned everything** | Latest tags | Reproducible builds; a test fails on any floating version |
+| **One RayCluster per job** (`RayJob`) | One long-lived shared Ray cluster | Clean team isolation, custom sizing per job, and nothing idling, at the cost of cluster start-up per job |
+| **API in front of K8s** | Give teams direct `kubectl` access | Enforces team scoping, hides Kubernetes YAML, and keeps job history |
+| **SQLite registry** | Read state from Kubernetes objects only | Finished resources get deleted, while queue time and cost need permanent timestamps |
+| **hostPath checkpoints** | MinIO or S3 | Equivalent on a single node and saves ~500 MB of RAM, whereas production would use S3 or GCS |
+| **`bert-tiny` default** | DistilBERT | Keeps platform iteration under 10 minutes on 2 CPU cores while proving the same mechanics |
+| **Pinned everything** | Floating `latest` tags | Guarantees reproducible builds, enforced by a test that fails on any unpinned version |
 
-None of these are free. One-cluster-per-job costs 30–40 seconds of start-up per job; the API in
-front of Kubernetes means the platform team owns every failure mode of the API; SQLite caps
-concurrent writers at one. They are all reasonable *for this hardware and this team*, and the
-production section below is the list of exactly which ones to revisit and when.
+None of these choices are free. Ephemeral clusters add 30 to 40 seconds of start-up overhead to
+every job. Putting a custom API in front of Kubernetes means the platform team owns every failure
+mode of that API. SQLite allows only one writer at a time. Each choice makes sense for this hardware
+and scope, and the production section at the end names the exact replacement for each one.
 
-## Testing: how the claims are verified
+## Testing and verification
 
-Every number quoted above comes from a test or a recorded run, and the test suite is layered so
-that the cheap layers run everywhere and the expensive ones run only where they must:
+Every number in this article comes from an automated test or a recorded run. The test suite is
+arranged in layers so fast checks run on every commit and heavy cluster tests run locally where
+needed.
 
 ![Testing layers](docs/diagrams/testing-pyramid.svg)
 
-| Layer | What | Where | Status |
+| Layer | What it tests | Where | Status |
 |---|---|---|---|
-| Static | ruff lint + format, shellcheck | `make lint`, CI | ✅ |
-| Config guard | Every version pinned, node image pinned by digest | `tests/test_versions.py` | ✅ |
-| Unit | JobSpec → RayJob manifest, auth and team scoping, reconciler, CLI (fake K8s client) | `make test` | ✅ |
-| Integration | Submit / status / logs / cancel against kind | `make test-k8s` | ✅ |
-| Chaos | Kill a worker mid-epoch, assert resume from checkpoint | `scripts/chaos_kill_worker.sh`, run by `make test-k8s` | ✅ |
-| Tenancy | Noisy neighbour: team-b unaffected by team-a saturation, RBAC `can-i` checks | `scripts/noisy_neighbour.sh`, `make test-k8s` | ✅ |
-| Load | Serve autoscaling 1 → 3 replicas under ramped load | `scripts/load_test.py`, run as a recorded demo (the serve e2e test covers deploy → predict → delete) | ✅ |
+| Static | ruff lint and format, shellcheck | `make lint`, CI | ✅ |
+| Config guard | Every dependency version pinned, node image pinned by digest | `tests/test_versions.py` | ✅ |
+| Unit | `JobSpec` to `RayJob` manifest, auth, team scoping, reconciler, CLI (fake K8s client) | `make test` | ✅ |
+| Integration | Submit, status, logs, and cancel against live kind cluster | `make test-k8s` | ✅ |
+| Chaos | Kill a worker mid-epoch and assert checkpoint resume | `scripts/chaos_kill_worker.sh`, run by `make test-k8s` | ✅ |
+| Tenancy | Noisy neighbour isolation plus RBAC `can-i` checks | `scripts/noisy_neighbour.sh`, `make test-k8s` | ✅ |
+| Load | Serve autoscaling from 1 to 3 replicas under ramped traffic | `scripts/load_test.py` (demo), plus serve deploy/predict/delete in `make test-k8s` | ✅ |
 
-That is 110 unit tests with no cluster needed and 17 end-to-end tests against kind in about 17
-minutes. CI (GitHub Actions) runs the static and unit layers on every push; the cluster layers run
-locally, because a kind cluster with Ray needs more than CI runners comfortably provide. The one
-deliberately *not* automated claim is latency: the load test records it, but asserting hard p50
-thresholds on a 2-core laptop that is also running the cluster would be testing the laptop, not the
-platform.
+In total, there are 110 unit tests that run without a cluster and 17 end-to-end tests that run
+against kind in about 17 minutes. GitHub Actions runs the static, config guard, and unit layers on
+every push, while the full cluster suite runs locally because spinning up Ray inside kind exceeds
+standard CI runner comfort limits. One thing intentionally left out of automated assertions is
+hard latency thresholds. Asserting fixed millisecond limits on a busy two-core laptop would test the
+laptop rather than the platform.
 
 ## Results
 
-All numbers are from real runs on the laptop (2 cores / 4 threads, 15 GB, no GPU; single-node kind;
-`bert-tiny`), except the "Real GPU" row, from one AWS g4dn.xlarge ([recorded run](docs/demos/cloud-gpu.md#recorded-run-2026-12-05)):
+All local numbers below were measured on the dev laptop (2 cores / 4 threads, 15 GB RAM, no GPU,
+single-node kind, `bert-tiny`). The real GPU row comes from the AWS `g4dn.xlarge` session
+([recorded run](docs/demos/cloud-gpu.md#recorded-run-2026-12-05)).
 
 | Area | Measure | Result |
 |---|---|---|
-| Training | `tiny`, 2 workers, 2 epochs | ~35s per epoch; submit → SUCCEEDED in 2m13s–2m27s |
+| Training | `tiny`, 2 workers, 2 epochs | ~35s per epoch, submit to SUCCEEDED in 2m13s to 2m27s |
 | Training | Eval accuracy (1k held-out reviews) | **85.3%**, identical across 3 runs |
-| Real GPU (AWS T4, k3s) | Same `tiny` job, 1 GPU worker; then DistilBERT, 1 epoch | 2.2s / 1.5s per epoch, 85.0%; DistilBERT 43s at 99% GPU, **92.5%**. 50.6 min session, ~$0.57 |
-| Fault tolerance | Worker pod killed mid-epoch | Restarted from the epoch-1 checkpoint; only the partial epoch lost (85.6% in ~2m50s) |
-| Fault tolerance | Job that always crashes, `retries: 2` | FAILED after 3 attempts, no pods left |
-| Fault tolerance | Cancel during training | CANCELLED, all pods gone |
-| Multi-tenancy | Team-b queue time while team-a floods its quota | **34s**, the same as idle; team-a queued 34s → 137s → 244s |
-| Multi-tenancy | Job bigger than the team's whole quota | 422 with the numbers, nothing created |
-| GPU (simulated) | Team-b GPU job while team-a holds the only GPU | Pending **150s**; team-b's CPU job finished in 36s |
-| Serving | `rkp serve create` → RUNNING | 30–45s |
-| Serving | Replicas under a 1 → 20 client ramp | 1 → 3, back to 1 in 38–40s, 0 errors |
-| Serving | Latency / throughput | p50 12 ms (1 client) to 205–210 ms (20 clients); ~90–94 req/s |
-| Cost | `rkp cost` | CPU-hours, GB-hours and cost per team from pod requests × time held; unit-tested |
-| Footprint | Peak node RAM (without page cache) | 6.9 GiB training; 7.01 GiB with monitoring; 6.84 GiB for the full e2e suite; budget ~7 GiB |
-| Getting started | Cluster up → train → serve → predict → cost | ~6 minutes after the one-time image build |
-| Tests | Unit / end-to-end | 110 unit tests + 17 end-to-end tests in ~17 min |
+| Real GPU (AWS T4, k3s) | `tiny` with 1 GPU worker, then DistilBERT for 1 epoch | `tiny` took 2.2s / 1.5s per epoch (85.0%). DistilBERT took 43s at 99% GPU (**92.5%**). 50.6 min total, ~$0.57 |
+| Fault tolerance | Worker pod killed mid-epoch | Resumed from epoch-1 checkpoint, losing only the partial epoch (85.6% in ~2m50s) |
+| Fault tolerance | Always-failing job with `retries: 2` | FAILED after 3 attempts with zero pods left |
+| Fault tolerance | Cancel during training | CANCELLED with all pods gone |
+| Multi-tenancy | `team-b` queue time while `team-a` floods quota | **34s** (same as idle), while `team-a` backed up 34s to 137s to 244s |
+| Multi-tenancy | Job bigger than a team's total quota | Rejected with HTTP 422 showing the numbers, nothing created |
+| GPU (simulated) | `team-b` GPU job while `team-a` holds the only GPU | Pending **150s**, while `team-b`'s CPU job finished in 36s |
+| Serving | `rkp serve create` to RUNNING | 30 to 45s |
+| Serving | Replicas under a 1 to 20 client ramp | Scaled 1 to 3 and back to 1 in 38 to 40s with 0 errors |
+| Serving | Latency and throughput | p50 12 ms (1 client) to 205 to 210 ms (20 clients), ~90 to 94 req/s |
+| Cost | `rkp cost` | CPU-hours, GB-hours, and USD per team from pod requests times duration, unit-tested |
+| Footprint | Peak node RAM (without page cache) | 6.9 GiB training, 7.01 GiB with monitoring, 6.84 GiB for full e2e suite (budget ~7 GiB) |
+| Getting started | Cluster up, train, serve, predict, and cost report | ~6 minutes after the one-time image build |
+| Tests | Unit and end-to-end | 110 unit tests plus 17 end-to-end tests in ~17 min |
 
 ## Running it yourself
 
-**Prerequisites:** Linux/macOS, Docker, [uv](https://docs.astral.sh/uv/), about 8 GB free RAM.
+**Prerequisites.** You need Linux or macOS, Docker, [uv](https://docs.astral.sh/uv/), and about 8 GB
+of free RAM.
 
-One-time setup (the image build is the slow step; `make data` is the only step that touches the
-network):
+Start with the one-time setup. Building the image is the slowest step, and `make data` is the only
+step that downloads from the internet.
 
 ```bash
 git clone git@github.com:Ridzzz0Alam/ray_on_kubernetes.git && cd ray_on_kubernetes
-make tools sync   # pinned kind / kubectl / helm → ~/.local/bin, Python 3.12 env from uv.lock
-make image        # Ray runtime image with CPU torch baked in
-make data         # tokenized data subset + bert-tiny → .shared/data
+make tools sync   # installs pinned kind, kubectl, and helm to ~/.local/bin, plus Python 3.12 env
+make image        # builds the Ray runtime image with CPU PyTorch baked in
+make data         # downloads and tokenizes the dataset + bert-tiny into .shared/data
 ```
 
-Bring the platform up (3m07s measured: kind cluster, KubeRay operator, image load, team namespaces
-and quotas):
+Next, bring up the cluster, KubeRay operator, namespaces, quotas, and local API (3m07s measured).
 
 ```bash
-make up teams keys   # keys: dev API keys for team-a / team-b in config/ (git-ignored)
-make api             # platform API on 127.0.0.1:8000; leave it running, use a second terminal
+make up teams keys   # generates dev API keys for team-a and team-b in config/ (git-ignored)
+make api             # starts platform API on 127.0.0.1:8000 (leave running and open a second terminal)
 ```
 
-Train, serve, predict and see the cost (176s measured):
+Now train a model, serve its checkpoint, send a prediction request, check the bill, and tear down
+(176s measured).
 
 ```bash
 JOB=$(uv run rkp submit -t team-a workloads/train --script train.py -- --profile tiny --epochs 1)
@@ -576,89 +620,95 @@ kubectl --context kind-rkp -n team-a port-forward svc/rkp-svc-sentiment-serve-sv
 curl -s localhost:8001/predict -d '{"text": "Great product, works perfectly."}'
 uv run rkp cost --since 1h
 uv run rkp serve delete sentiment -t team-a
-make down            # delete the cluster (stop make api with Ctrl-C)
+make down            # deletes the cluster (stop make api with Ctrl-C)
 ```
 
-What you should see at the end:
+At the end, the prediction endpoint returns something like this.
 
 ```console
 {"predictions":[{"label":"positive","score":0.9262}],"checkpoint":"checkpoint_2026-11-27_10-08-24.977867"}
 ```
 
-Everything is pinned: kind v0.33.0 (Kubernetes v1.37.0), kubectl v1.37.2, Helm v4.3.1, KubeRay
-1.7.2, Ray 2.59.0 (Python 3.12). A test fails if any of those float. Recorded demos with raw
-output: [cluster + hello RayJob](docs/demos/cluster-hello.md), [API + CLI](docs/demos/api-sdk.md),
+Every component version is strictly pinned, including kind v0.33.0 (Kubernetes v1.37.0), kubectl
+v1.37.2, Helm v4.3.1, KubeRay 1.7.2, and Ray 2.59.0 (Python 3.12). A test fails automatically if any
+version floats. You can browse all nine recorded demos with raw output here,
+[cluster + hello RayJob](docs/demos/cluster-hello.md), [API + CLI](docs/demos/api-sdk.md),
 [training](docs/demos/training.md), [checkpoint/resume/retry/cancel](docs/demos/lifecycle.md),
 [serving](docs/demos/serving.md), [multi-tenancy](docs/demos/multi-tenancy.md),
-[observability](docs/demos/observability.md), [GPU awareness](docs/demos/gpu-awareness.md),
+[observability](docs/demos/observability.md), [GPU awareness](docs/demos/gpu-awareness.md), and
 [real cloud GPU](docs/demos/cloud-gpu.md).
 
-## Lessons learned: what broke along the way
+## Lessons learned from what broke
 
-The finished numbers hide the bugs that got fixed on the way to them. These are the ones worth
-knowing about if you build something similar.
+Clean results tables hide the bugs that bit along the way. These five lessons are worth knowing if
+you build anything similar.
 
-**1. Two sources of truth for quota disagree for a few seconds.** The Admitter originally freed a
-job's quota the moment the reconciler deleted its RayJob. Kubernetes doesn't see it that way: the
-job's pods take a few seconds to terminate, and the `ResourceQuota` keeps counting them until they're
-gone. So the next job was admitted by the API and then had its pods refused by Kubernetes with
-"exceeded quota" events (`used: requests.memory=4040Mi, limited: 4Gi`). On the Grafana dashboard it
-showed up as "used" briefly touching the 4 GiB line.
+**1. Two sources of truth for quota disagree for a few seconds.** At first, the Admitter freed a
+job's quota the instant the reconciler deleted its `RayJob`. Kubernetes disagreed. The job's pods
+still needed a few seconds to terminate, and `ResourceQuota` kept counting them until they were
+truly gone. As a result, the API admitted the next job too early and Kubernetes rejected its pods
+with `exceeded quota` events (`used: requests.memory=4040Mi, limited: 4Gi`). On Grafana, memory
+usage visibly bumped right into the 4 GiB ceiling.
 
 ![The quota hand-over gap, and the fix](docs/diagrams/quota-handover.svg)
 
-The fix was to stop pretending the API knows better than the cluster. Usage is now the registry's
-admitted work *plus* the requests of pods still terminating for finished work, using the same rule
-Kubernetes' own pod quota evaluator uses: a pod stops counting once it has Succeeded or Failed, or is
-past its deletion grace period. The noisy-neighbour end-to-end test now asserts that no "exceeded
-quota" events happen. Without the fix it fails, and with it it passes. The visible side effect is the
-409 "retry in a few seconds" that `rkp serve create` retries.
+The fix was to stop assuming the API knows better than the cluster. The Admitter now adds the
+requests of any still-terminating pods from finished jobs or deleted services, using the exact same
+rule Kubernetes uses internally (a pod stops counting once it has Succeeded, Failed, or passed its
+deletion grace period). The noisy-neighbour end-to-end test now explicitly checks that zero
+`exceeded quota` events appear. Without the fix it fails, and with it it passes. The one visible
+side effect is the brief HTTP `409` ("retry in a few seconds") that `rkp serve create` handles
+automatically.
 
-**2. A worker that's slightly too small doesn't fail, it hangs.** A Ray worker node's own processes
-(raylet, agents) take about 0.45 GB before any user code runs. At a 512Mi limit, a worker that
-actually ran tasks got killed by Ray's memory monitor, which retried the task, which got killed again.
-The job showed RUNNING indefinitely. Nothing crashed, so nothing alerted. Workers that run tasks now
-get at least 640Mi. The general lesson: on a tight memory budget, measure the framework's fixed cost
-per process before sizing anything.
+**2. A worker that is slightly too small does not crash, it hangs.** A Ray worker's own background
+processes (raylet and agents) consume about 0.45 GB before a single line of user code runs. When I
+tried a 512Mi worker limit, Ray's memory monitor kept killing the user task for memory pressure,
+retrying it, and killing it again in an endless loop. The job stayed `RUNNING` forever with no
+crash and no alert. Task-running workers now require at least 640Mi. On a tight memory budget,
+always measure a framework's baseline per-process footprint before picking pod limits.
 
-**3. Not everything can be switched off.** Starting heads with `--no-monitor` saved ~115 MB per head,
-because the autoscaler monitor does nothing with fixed-size worker groups. The obvious next trim, the
-unused Ray Client server (~112 MB), can't be done the same way: `--ray-client-server-port=0` crashes
-the head, because Ray only accepts ports 1024–65535. Some fixed costs are simply the price of the
-framework.
+**3. Not every unused process can be turned off.** Passing `--no-monitor` to Ray heads saved about
+115 MB per cluster because the autoscaler monitor does nothing with fixed-size worker groups. The
+next obvious target was the unused Ray Client server (~112 MB), but passing
+`--ray-client-server-port=0` crashes the head because Ray only accepts ports between 1024 and 65535.
+Some fixed overhead simply comes with the framework.
 
-**4. Patching a node's capacity isn't instant.** The simulated GPU is added by patching the node's
-status capacity, as a device plugin would. Allocatable only catches up on the kubelet's next status
-sync, 10–30 seconds later, and anything scheduled before that sees zero GPUs. `make gpu-sim` now
-waits until allocatable shows the GPU before returning.
+**4. Patching a node's capacity does not take effect immediately.** Adding the simulated GPU patches
+the node's status capacity, just like a device plugin. However, `allocatable` only updates on the
+kubelet's next sync 10 to 30 seconds later, so any pod scheduled right away sees zero GPUs.
+`make gpu-sim` now waits until `allocatable` actually reports the GPU before returning.
 
-**5. The obvious metric can be the wrong one.** Summing `ray_serve_deployment_replica_healthy`
-undercounted the replicas, so the dashboard uses `ray_serve_autoscaling_target_replicas` for the
-replica count instead. Likewise, queue time uses Ray's own job start and finish timestamps rather than
-the moment the reconciler noticed a change, so it stays accurate even for jobs shorter than one
-5-second poll.
+**5. The obvious Prometheus metric can mislead you.** Summing
+`ray_serve_deployment_replica_healthy` undercounted live replicas because short-lived replicas
+created separate time series scraped at slightly different moments. Switching the Grafana panel to
+`ray_serve_autoscaling_target_replicas` gave the true count immediately. Likewise, deriving queue
+time from Ray's own job timestamps instead of the reconciler's 5-second poll loop kept short jobs
+accurate.
 
 ## What production would change
 
-The laptop-forced choices are explicit, and each has a named successor:
+Every shortcut taken for the laptop is intentional and has a clear production replacement.
 
-- **S3/GCS checkpoints**: the hostPath is only equivalent on a single node; on a multi-node
-  cluster it would silently break.
-- **OIDC instead of API keys**: real users have real identities; keys don't survive them.
-- **Postgres instead of SQLite**: one writer is fine for one API pod, and nothing else.
-- **A watch-based controller instead of the 5s polling loop**: polling is simple and costs a
-  couple of list calls every five seconds; watches scale to thousands of jobs.
-- **Kueue with fair sharing and preemption**: the hand-rolled FIFO queue demonstrates the
-  semantics but not the fairness policies.
-- **Separate CPU/GPU/spot node pools on a managed cluster**: the scheduling, per-team GPU quota
-  and "why is it pending" status logic carry over. The swap from simulated to real GPUs is already
-  proven on a single k3s node (`nvidia.com/gpu`, Ray's `GPU`, the CUDA image); what's left is node
-  pools, taints so CPU pods stay off GPU nodes, and a `RuntimeClass` so only GPU pods see the device.
+- **S3 or GCS checkpoints.** A `hostPath` directory only behaves like shared storage on a single
+  node and would break silently across multiple nodes.
+- **OIDC instead of API keys.** Real engineering teams need real user identities tied to SSO groups
+  rather than static YAML keys.
+- **Postgres instead of SQLite.** One writer works fine for a single API process, not for a
+  replicated production service.
+- **A watch-based controller instead of a 5-second polling loop.** Polling is easy to reason about
+  at small scale, while Kubernetes informers and watches scale cleanly to thousands of jobs.
+- **Kueue for fair sharing and preemption.** The custom FIFO queue proves the core admission idea,
+  whereas Kueue brings mature cluster-wide fairness policies and workload preemption.
+- **Dedicated CPU, GPU, and spot node pools on managed Kubernetes.** The scheduling, per-team GPU
+  quotas, and pending-reason surfacing already carry over. Swapping simulated GPUs for real ones is
+  already proven on single-node k3s (`nvidia.com/gpu`, Ray's `GPU`, and the CUDA image). What
+  remains for production is separate node pools, taints so CPU pods stay off GPU machines, and a
+  `RuntimeClass` so non-GPU pods cannot see GPU hardware.
 
-The trade-offs are documented rather than hidden, which is the real point of the exercise.
+Making those trade-offs explicit instead of hiding them is the whole point of the exercise.
 
 ---
 
-The full design, plan and decision log, session log, and recorded demos (serving, multi-tenancy,
-observability, and GPU awareness) accompany the source, along with a quickstart that trains,
-serves, and prices a model in about six minutes.
+The full architecture notes, build plan, decision log, session log, and all nine recorded demos live
+right alongside the source code, complete with a quickstart that trains, serves, and prices a model
+in about six minutes.
