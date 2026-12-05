@@ -6,6 +6,32 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-05 (end of day): GPU story in ARTICLE.md, owner's article rewrite, BLOG.md
+
+**Done**
+- ARTICLE.md: new section "From a simulated GPU to a real one" (quota denied → appeal → no capacity → misleading
+  Spot placement score → first-try launch → full disk), a walkthrough of all 9 `aws-gpu-0*.jpg` screenshots, and a
+  laptop-vs-T4 table with the ~$0.57 bill. Intro and "What production would change" updated to match.
+- The owner rewrote ARTICLE.md in a more narrative style (committed as-is after a link/secret check).
+- `BLOG.md`: a first-person blog version of the article for readers new to the project, with all 25 images from
+  ARTICLE.md (11 diagrams, 14 screenshots). The owner then revised it (also committed after the same checks).
+- Fixes: a truncated pod name in ARTICLE.md's hello output (`rkp-0e639b3a-vqh2s-cpu-worker-27wsm`), and the unit
+  test count 110 → **112** in ARTICLE.md and README (verified with `pytest -m "not k8s"`: 112 passed).
+- Everything up to `a6718ab` is pushed to GitHub.
+
+**State:** the project is complete. Nothing is running locally or on AWS. A sweep of all 17 enabled AWS regions found
+no instances, volumes, snapshots, AMIs, EIPs, NAT gateways, load balancers, EKS clusters, RDS, S3 buckets or
+SageMaker endpoints.
+
+**Next step:** none required. Optional: the stretch `train → evaluate → deploy` pipeline; publishing BLOG.md on a blog
+site; terminal screenshots for Phases 1–4 (needs a local re-run).
+
+**Gotchas:** BLOG.md's image links are relative (`docs/...`): they render on GitHub but not on Medium/dev.to/Hashnode.
+Upload the images there, or switch to GitHub raw URLs (works only while the repo is public). ARTICLE.md and BLOG.md
+now carry the same numbers; change both if a number changes.
+
+---
+
 ## 2026-12-05 (later): demo write-ups for Phases 1–4
 
 **Done**
