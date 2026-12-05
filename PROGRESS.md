@@ -6,6 +6,35 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-05: cloud GPU run done on a Tesla T4; torn down "clean", ~$0.57
+
+**Done**
+- Quota still 4 vCPUs. Spot placement scores were 1/10 everywhere again, but **g4dn.xlarge launched on the first
+  attempt** (07:09 UTC). The score is useless for this account: AWS caps it by the Spot quota, and the G Spot quota
+  (`L-3819A6DF`) is 0. Noted in the runbook.
+- Bootstrap failed twice before passing: (1) "no space left on device" building the CUDA image (the DLAMI uses ~50 GB
+  of the 100 GB root disk), (2) after moving docker's store, BuildKit's old cache gave "content digest ... not found".
+  `bootstrap.sh` now bind-mounts `/var/lib/containerd` on the unused 115 GB NVMe (`/opt/dlami/nvme`) and drops
+  BuildKit's cache. Third run passed: smoke pod `2.15.0+cu132 CUDA 13.2 Tesla T4 sm_75`, GPU matmul.
+- bert-tiny, 2 epochs, 1 GPU worker via `rkp submit`: epochs **2.2s / 1.5s** (laptop 33.8s / 35.4s), acc 0.850,
+  SUCCEEDED in 112s. DistilBERT, 1 epoch: 43s, **acc 0.925**, GPU 99% / 63 W, 2.3 GB.
+- 9 screenshots `docs/screenshots/phase-8/aws-gpu-0*.jpg` + raw logs `0*.txt`, linked from `docs/demos/cloud-gpu.md`.
+  Numbers added to PLAN (box ticked + decision log), README §8 and the ARTICLE results table.
+- `down.sh` ended "clean" at 08:00 UTC (50.6 min, ~$0.57). An independent API check found no instances, volumes,
+  security groups, key pairs or EIPs in eu-central-1.
+
+**State:** nothing on AWS, the kind cluster is down, all committed (not pushed).
+
+**Next step:** the project is complete. Left open on purpose: `docs/demos/*.md` for Phases 1–4 and the stretch
+`train → evaluate → deploy` pipeline. The owner may add an AWS console screenshot of the instance for the blog.
+
+**Gotchas:** the k3s image import still goes to the root disk (~25 GB; 17 GB was left). Move k3s's containerd to
+the NVMe too if the image grows. The Ray dashboard shows the T4 busy on the head node as well, because k3s's default
+NVIDIA runtime exposes the GPU to every pod; only the worker requests `nvidia.com/gpu`. Screenshot helper: headless
+Chrome over CDP (`term` mode renders a text file as a terminal window), same recipe as the 2026-11-27 entry.
+
+---
+
 ## 2026-12-03: plan for the cloud GPU run, Saturday 2026-12-05
 
 **Plan:** retry the cloud GPU run on **Saturday 2026-12-05, starting about 07:00 CET** (window 06:00–09:00).
