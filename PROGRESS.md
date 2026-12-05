@@ -6,6 +6,24 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-05 (later): demo write-ups for Phases 1–4
+
+**Done**
+- `docs/demos/cluster-hello.md`, `api-sdk.md`, `training.md`, `lifecycle.md`, written from the recorded November runs
+  (this file's Phase 1–4 entries, README §4/§5/§12, ARTICLE). **No re-run:** console blocks are only the output the
+  README already recorded; everything else is in result tables naming its source. Commands and option names were
+  checked against the code. Linked from README (§10 list, §12 rows) and ARTICLE; PLAN Phase 9 box ticked.
+
+**State:** committed. Nothing is running locally or on AWS (Docker isn't even started).
+
+**Next step:** the owner's report/blog. Open options: a GPU-run story section in ARTICLE.md, a blog version of the
+article. The only unchecked PLAN item left is the stretch `train → evaluate → deploy` pipeline.
+
+**Gotchas:** Phases 1–4 have no terminal screenshots, only Phase 9's training dashboard shots. If the blog needs
+them, a re-run (`sudo systemctl start docker`, then `make up`) takes ~30–40 min locally and costs nothing.
+
+---
+
 ## 2026-12-05: cloud GPU run done on a Tesla T4; torn down "clean", ~$0.57
 
 **Done**
