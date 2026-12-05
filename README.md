@@ -282,8 +282,11 @@ make test-k8s    # end-to-end against kind: submit/logs/cancel, worker-kill resu
 make help        # every target
 ```
 
-Demos with recorded output: [serving](docs/demos/serving.md), [multi-tenancy](docs/demos/multi-tenancy.md),
-[observability](docs/demos/observability.md), [GPU awareness](docs/demos/gpu-awareness.md).
+Demos with recorded output: [cluster + hello RayJob](docs/demos/cluster-hello.md), [API + CLI](docs/demos/api-sdk.md),
+[training](docs/demos/training.md), [checkpoint/resume/retry/cancel](docs/demos/lifecycle.md),
+[serving](docs/demos/serving.md), [multi-tenancy](docs/demos/multi-tenancy.md),
+[observability](docs/demos/observability.md), [GPU awareness](docs/demos/gpu-awareness.md),
+[real cloud GPU](docs/demos/cloud-gpu.md).
 
 Pinned versions live in [`infra/versions.env`](infra/versions.env): kind v0.33.0 (K8s v1.37.0),
 kubectl v1.37.2, Helm v4.3.1, KubeRay 1.7.2, Ray 2.59.0 (Python 3.12).
@@ -310,9 +313,9 @@ The linked demo docs have the raw output.
 
 | Area | Measure | Result |
 |---|---|---|
-| Training | `tiny`, 2 workers, 2 epochs | ~35s per epoch. Submit → SUCCEEDED in 2m13s–2m27s, of which 33–40s is starting the Ray cluster |
+| Training | `tiny`, 2 workers, 2 epochs | ~35s per epoch. Submit → SUCCEEDED in 2m13s–2m27s, of which 33–40s is starting the Ray cluster ([demo](docs/demos/training.md)) |
 | Training | Eval accuracy (1k held-out reviews) | **85.3%** (85.1% after epoch 1), the same in 3 separate runs |
-| Fault tolerance | A worker pod killed mid-epoch | Ray Train restarted the group from the epoch-1 checkpoint. Only the partial epoch was lost: it finished at 85.6% in ~2m50s (vs ~2m27s) |
+| Fault tolerance | A worker pod killed mid-epoch | Ray Train restarted the group from the epoch-1 checkpoint. Only the partial epoch was lost: it finished at 85.6% in ~2m50s (vs ~2m27s) ([demo](docs/demos/lifecycle.md)) |
 | Fault tolerance | A job that always crashes, `retries: 2` | FAILED with "failed after 3 attempts", no pods left (`make test-k8s`) |
 | Fault tolerance | Cancel during training | CANCELLED, all pods gone (`make test-k8s`) |
 | Multi-tenancy | Team-b queue time while team-a floods its quota | **34s**, the same as on an idle cluster. Team-a's own jobs queued: 34s → 137s → 244s ([demo](docs/demos/multi-tenancy.md)) |

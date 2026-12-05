@@ -429,8 +429,11 @@ What you should see at the end:
 
 Everything is pinned: kind v0.33.0 (Kubernetes v1.37.0), kubectl v1.37.2, Helm v4.3.1, KubeRay
 1.7.2, Ray 2.59.0 (Python 3.12). A test fails if any of those float. Recorded demos with raw
-output: [serving](docs/demos/serving.md), [multi-tenancy](docs/demos/multi-tenancy.md),
-[observability](docs/demos/observability.md), [GPU awareness](docs/demos/gpu-awareness.md).
+output: [cluster + hello RayJob](docs/demos/cluster-hello.md), [API + CLI](docs/demos/api-sdk.md),
+[training](docs/demos/training.md), [checkpoint/resume/retry/cancel](docs/demos/lifecycle.md),
+[serving](docs/demos/serving.md), [multi-tenancy](docs/demos/multi-tenancy.md),
+[observability](docs/demos/observability.md), [GPU awareness](docs/demos/gpu-awareness.md),
+[real cloud GPU](docs/demos/cloud-gpu.md).
 
 ## Lessons learned: what broke along the way
 
