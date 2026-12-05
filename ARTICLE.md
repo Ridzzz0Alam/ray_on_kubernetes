@@ -1,7 +1,8 @@
 # Building a Self-Service ML Platform on Kubernetes with Ray, on a Laptop
 
 > A case study of a working platform. Every phase is built, and every number in this article was
-> measured on the same machine: a 2-core, 15 GB, no-GPU laptop.
+> measured on the same machine, a 2-core, 15 GB, no-GPU laptop, except one clearly marked section:
+> a 51-minute run of the same platform on a rented cloud GPU, for about $0.57.
 
 ---
 
@@ -322,6 +323,163 @@ tells the user why the job is waiting.
 
 ![Grafana: simulated GPUs used vs quota during the contention demo](docs/screenshots/phase-8/grafana-gpu-contention-quota.jpg)
 
+## From a simulated GPU to a real one
+
+The simulated GPU proves the scheduling mechanics, but it leaves an obvious question open: does the
+same platform run a real GPU job without changes? Answering it meant renting one, briefly. This is
+the story of that run, including the parts that didn't go to plan, because most of the work turned
+out to be getting a GPU at all.
+
+**Getting permission (a week).** A new AWS account has a quota of **0 vCPUs** for GPU (G-family)
+instances. The request for 4 vCPUs, enough for exactly one g4dn.xlarge with a single NVIDIA T4, went
+in on 27 November and was denied the next day with AWS's standard "ramp up gradually" reply. An
+appeal explaining the use case (one instance, one session of a few hours, torn down the same day,
+behind a $5 budget alert) was granted on 29 November.
+
+**Preparing without a GPU.** Everything that could be built locally was, before any money was at
+stake. One switch, `RKP_GPU=sim|nvidia`, decides the Kubernetes resource name (`example.com/gpu` or
+`nvidia.com/gpu`), how Ray is started (`sim_gpu` custom resource or Ray's built-in `GPU`), the worker
+group name and the image. `make image-gpu` builds a CUDA variant of the runtime image (Ray's CUDA base
+plus torch 2.15, which only ships CUDA 13 wheels and therefore needs an NVIDIA driver of 580 or newer).
+`train.py --gpu` moves the model to the device, and keeps the all-reduced statistics tensor on the GPU,
+because NCCL only reduces CUDA tensors. The kind regression suite stayed green with the CPU path
+unchanged.
+
+For the cloud side, the choice was deliberately boring: **one EC2 instance running single-node k3s**,
+not a managed EKS cluster. One machine is one thing to delete. There is no control-plane fee, no node
+group and no VPC work, and like kind it is a single node, so the hostPath mounts for data and
+checkpoints work unchanged. Four scripts cover the lifecycle: `up.sh` (key pair, a security group
+open to SSH from one IP, the instance), `bootstrap.sh` (k3s with NVIDIA as the default container
+runtime, the NVIDIA device plugin, KubeRay, the CUDA image, data, teams, and a GPU smoke test),
+`ssh.sh` and `down.sh`. Two safety nets sit under them: the instance **powers itself off after 4
+hours, and power-off means terminate**, and `down.sh` finds everything by tag and refuses to report
+success unless nothing is left.
+
+**No capacity (a Thursday).** Permission is not the same as availability. On Thursday 3 December
+at 10:30 CET, every launch was refused with `InsufficientInstanceCapacity`, for the g4dn.xlarge and
+for the g6.xlarge fallback (an L4 GPU), in all three Frankfurt availability zones. `up.sh` gained a
+list of instance types and a retry window, a two-hour retry loop ran without luck, and the run was
+called off. Nothing had started, so nothing was billed.
+
+A tempting shortcut turned out to be useless. EC2's *Spot placement score* rates each zone from 1 to
+10 for how likely a request is to succeed, and every type scored 1 everywhere. But for an account
+with no Spot history the score is capped by the account's Spot quota, and this account's GPU Spot
+quota is 0. So the score said "1" whatever the real capacity was. The real test is simply to try:
+a refused launch costs nothing.
+
+**Saturday morning: launched on the first try.** The retry was planned for a weekend morning, when
+European demand is lowest. On Saturday 5 December the scores were still 1 everywhere, and the
+g4dn.xlarge launched on the first attempt at 08:09 CET.
+
+**Then the disk filled up.** The first bootstrap died while unpacking the CUDA image: `no space left
+on device`. The Deep Learning AMI already uses about half of the 100 GB root disk, and building the
+multi-gigabyte CUDA image needed about 30 GB of working space on top (Docker's build cache alone
+reached 29.8 GB). Meanwhile a g4dn comes with a **115 GB
+local NVMe disk that nothing was using**. It is wiped when the instance stops, which is irrelevant
+for a machine that lives for one session. `bootstrap.sh` now bind-mounts Docker's image store onto
+it. The second attempt then failed differently (`content digest ... not found`): Docker's build
+cache lives elsewhere and still pointed at the layers that had just been deleted, so the fix also
+clears that cache. The third attempt passed. All three attempts together took about 40 minutes of
+the session, which is a fair summary of cloud GPU work: the training was the quick part.
+
+### What the screenshots show
+
+![Bootstrap highlights](docs/screenshots/phase-8/aws-gpu-01-bootstrap.jpg)
+
+**Setup.** The bootstrap's highlights, in order. The driver check finds a **Tesla T4 with 15 GB**
+and driver 620.70, comfortably above the 580 that CUDA 13 needs. Docker's image store moves to the
+NVMe disk (109 GB free there, against 44 GB on the root disk). The NVIDIA device plugin makes the
+node report `allocatable nvidia.com/gpu: 1`. The CUDA image builds (torch `2.15.0+cu132`), and the
+two team namespaces get their quotas, now counted in `nvidia.com/gpu` instead of the simulated
+resource.
+
+![GPU smoke pod](docs/screenshots/phase-8/aws-gpu-02-smoke-test.jpg)
+
+**The smoke test** is the moment of truth before any Ray job: a throwaway pod that requests one
+GPU, runs the CUDA image, and asks PyTorch what it sees. The answer is `2.15.0+cu132 CUDA 13.2
+Tesla T4 sm_75`, and the wheel's architecture list includes `sm_75`, the T4's compute capability,
+followed by a matrix multiplication on the GPU. If the driver, the container runtime or the wheel
+were wrong, this one-minute check would fail here, instead of deep inside a Ray job.
+
+![The GPU as a Kubernetes resource](docs/screenshots/phase-8/aws-gpu-03-node-gpu.jpg)
+
+**The GPU as a Kubernetes resource**, captured while the DistilBERT job was running. The node offers
+4 CPUs, 16 GB of memory and **1 `nvidia.com/gpu`**. Under "Allocated resources" that one GPU is fully
+taken (1 of 1), by the job's GPU worker pod, listed below it. The last block is team-a's
+`ResourceQuota`: `requests.nvidia.com/gpu 1 / 1`. The per-team GPU quota from the simulated demo now
+applies to a real device without a single code change. The API's admission counts GPUs against this
+quota too, so a second team-a GPU job would wait as QUEUED until this one finished (that path is
+covered by the unit tests; it wasn't exercised on the instance).
+
+![bert-tiny on the T4](docs/screenshots/phase-8/aws-gpu-04-tiny-job-t4.jpg)
+
+**The same training job, on the GPU.** It's submitted with the same `rkp submit` as on the laptop,
+asking for no CPU workers and one GPU worker. The controller requests `{'CPU': 1, 'GPU': 1}` from
+Ray, the worker reports `Moving model to device: cuda:0`, and the two epochs take **2.2s and 1.5s**,
+against 33.8s and 35.4s on the laptop's two CPU workers. Accuracy is 85.0%, against 85.3%: the
+same model and data, trained by one worker instead of two.
+
+The end-to-end time tells a more modest story: **112 seconds** from submit to SUCCEEDED, against
+2m13s–2m27s on the laptop. The epochs got about 20 times faster, but `bert-tiny` is so small that
+cluster start-up, the driver and model loading dominate either way. A GPU only pays off when there is
+enough work to give it, which is what the second job is for.
+
+![nvidia-smi during training](docs/screenshots/phase-8/aws-gpu-06-nvidia-smi-training.jpg)
+
+**`nvidia-smi` during the DistilBERT epoch.** DistilBERT has about 15 times as many parameters as
+`bert-tiny`, enough to keep a T4 busy: **99% utilisation, 63 of 70 W**, and 2.3 GB of the 15 GB of
+GPU memory. The only process on the GPU is `ray::RayTrainWorker`, the Ray Train worker inside the
+Kubernetes pod. The host's `nvidia-smi` sees the container's process directly, because the container
+shares the host's GPU driver.
+
+![Ray dashboard: cluster view](docs/screenshots/phase-8/aws-gpu-05-ray-dashboard-cluster.jpg)
+
+**The Ray dashboard, cluster view**, reached through an SSH tunnel. The job's Ray cluster has two
+nodes: the head (driver and coordination, 11% CPU) and the GPU worker (100% of its CPU, feeding the
+GPU at 99%, with 2.69 GB of GPU memory in use). One detail can mislead: the head also shows the GPU at
+99%. It's the same physical T4. k3s runs every pod with the NVIDIA runtime, and the CUDA base image's
+NVIDIA environment asks for the GPU, so every pod running this image *can see* it, and Ray reports
+the device's utilisation. Only the worker *requests* it (`nvidia.com/gpu: 1`),
+so only the worker is scheduled against it and only the worker uses it. A production cluster would
+use a `RuntimeClass` so pods that don't request a GPU can't see one.
+
+![Ray dashboard: jobs view](docs/screenshots/phase-8/aws-gpu-07-ray-dashboard-jobs.jpg)
+
+**The jobs view** shows the same thing from Ray's side: one job, RUNNING for 1m13s, with the
+entrypoint the platform generated (`env -C /home/ray/rkp-code python train.py --gpu ...`). The `env -C`
+form is the fix from Phase 2 for KubeRay running entrypoints through a shell.
+
+![DistilBERT on the T4](docs/screenshots/phase-8/aws-gpu-08-distilbert-job-t4.jpg)
+
+**DistilBERT, one epoch: 43 seconds, 92.5% accuracy**, and 156 seconds from submit to SUCCEEDED. On the
+laptop this profile is opt-in only, because two CPU cores would take far longer per epoch. The bigger
+model gains 7.5 points over `bert-tiny` on the same 1,000 held-out reviews, which is the real argument
+for the GPU: not running the small model faster, but making the better model practical.
+
+![Teardown](docs/screenshots/phase-8/aws-gpu-09-teardown-clean.jpg)
+
+**Teardown.** `down.sh` terminates the instance, deletes the security group and the key pair, then
+checks for anything still tagged for the project: no instances, security groups, volumes or key
+pairs. It prints **clean**. A separate check through the AWS API, across all 17 regions the account
+can use, found no instances, volumes, snapshots, images, IP addresses, NAT gateways, load balancers,
+EKS clusters, databases or S3 buckets.
+
+### The result, and the bill
+
+| | Laptop (kind, 2 CPU workers) | AWS g4dn.xlarge (k3s, 1x T4) |
+|---|---|---|
+| bert-tiny, time per epoch | 33.8s / 35.4s | **2.2s / 1.5s** |
+| bert-tiny, accuracy | 85.3% | 85.0% |
+| bert-tiny, submit → SUCCEEDED | 2m13s–2m27s | 112s |
+| DistilBERT, 1 epoch | not practical | **43s, 92.5%** |
+| GPU during training | none | 99%, 63 W / 70 W, 2.3 GB |
+
+The instance ran for **50.6 minutes** and cost **about $0.57**: $0.658 an hour for the instance plus
+a little for the disk and the public IP address. The platform code needed no changes at all: the
+same API, CLI, quotas, checkpoints and reconciler, with `RKP_GPU=nvidia` choosing the real resource
+names and the CUDA image. The two fixes the run did need, the disk and the build cache, were both in
+the bootstrap script, not in the platform.
+
 ## Key decisions and trade-offs
 
 | Decision | Alternative | Why |
@@ -493,9 +651,9 @@ The laptop-forced choices are explicit, and each has a named successor:
 - **Kueue with fair sharing and preemption**: the hand-rolled FIFO queue demonstrates the
   semantics but not the fairness policies.
 - **Separate CPU/GPU/spot node pools on a managed cluster**: the scheduling, per-team GPU quota
-  and "why is it pending" status logic carry over; the simulated pieces get swapped for real ones
-  (`nvidia.com/gpu` from the NVIDIA device plugin instead of `example.com/gpu`, Ray's built-in `GPU`
-  resource instead of `sim_gpu`, and a CUDA build of the image).
+  and "why is it pending" status logic carry over. The swap from simulated to real GPUs is already
+  proven on a single k3s node (`nvidia.com/gpu`, Ray's `GPU`, the CUDA image); what's left is node
+  pools, taints so CPU pods stay off GPU nodes, and a `RuntimeClass` so only GPU pods see the device.
 
 The trade-offs are documented rather than hidden, which is the real point of the exercise.
 
