@@ -28,6 +28,23 @@ if ((${driver%%.*} < 580)); then
     exit 1
 fi
 
+step "docker's image store -> the instance-store NVMe (the CUDA build doesn't fit next to the AMI on the root disk)"
+# The DLAMI uses ~50 GB of the 100 GB root disk, and building the CUDA image needs ~30 GB in docker's containerd
+# store on top of the k3s import: the first run died with "no space left on device". g4dn/g6 come with a local
+# NVMe disk (125/250 GB) that the AMI mounts at /opt/dlami/nvme and nothing uses. It's wiped when the instance
+# stops, which doesn't matter here: the instance only lives for this one session.
+nvme=/opt/dlami/nvme
+if mountpoint -q "$nvme" && ! mountpoint -q /var/lib/containerd; then
+    sudo systemctl stop docker docker.socket containerd
+    # Nothing worth keeping on a fresh instance (or a half-built image). BuildKit's cache goes too: it would
+    # point at layers that no longer exist ("content digest ... not found").
+    sudo rm -rf /var/lib/containerd /var/lib/docker/buildkit
+    sudo mkdir -p /var/lib/containerd "$nvme/containerd"
+    sudo mount --bind "$nvme/containerd" /var/lib/containerd
+    sudo systemctl start containerd docker
+fi
+df -h --output=target,size,avail / /var/lib/containerd
+
 step "k3s $K3S_VERSION (NVIDIA default runtime: the device plugin and GPU pods need it)"
 if ! command -v k3s >/dev/null; then
     # k3s detects the AMI's nvidia-container-runtime and registers it; --default-runtime makes
