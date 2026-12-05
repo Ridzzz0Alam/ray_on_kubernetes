@@ -327,7 +327,7 @@ The linked demo docs have the raw output.
 | Cost | `rkp cost` | CPU-hours, GB-hours and cost per team from pod requests × time held. The arithmetic is unit-tested against registry rows |
 | Footprint | Peak node RAM (without page cache) | 6.9 GiB for `tiny` training, 7.01 GiB with monitoring on. 6.84 GiB for the full `make test-k8s` (3 small clusters at once in the GPU test). Budget: ~7 GB |
 | Getting started | Quickstart (cluster up → train → serve → predict → cost) | ~6 min after the one-time image build (§10) |
-| Tests | Unit / end-to-end | 110 unit tests with no cluster needed. 17 end-to-end tests against kind in ~17 min |
+| Tests | Unit / end-to-end | 112 unit tests with no cluster needed. 17 end-to-end tests against kind in ~17 min |
 
 ## 13. What production would change
 

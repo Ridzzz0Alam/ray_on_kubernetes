@@ -148,7 +148,7 @@ $ rkp submit --team team-a workloads/hello.py
 [   62s] SUCCEEDED  (Job finished successfully.)
 $ rkp logs 0e639b3a | grep -v '^20'
 task 0 ran on rkp-0e639b3a-vqh2s-cpu-worker-z8ngf
-task 1 ran on rkp-0e639b3a-cpu-worker-27wsm
+task 1 ran on rkp-0e639b3a-vqh2s-cpu-worker-27wsm
 hello from rkp
 $ rkp cancel <id>          # deletes the RayJob and sets state to CANCELLED
 $ rkp status <id> -t team-b
@@ -555,7 +555,7 @@ needed.
 | Tenancy | Noisy neighbour isolation plus RBAC `can-i` checks | `scripts/noisy_neighbour.sh`, `make test-k8s` | ✅ |
 | Load | Serve autoscaling from 1 to 3 replicas under ramped traffic | `scripts/load_test.py` (demo), plus serve deploy/predict/delete in `make test-k8s` | ✅ |
 
-In total, there are 110 unit tests that run without a cluster and 17 end-to-end tests that run
+In total, there are 112 unit tests that run without a cluster and 17 end-to-end tests that run
 against kind in about 17 minutes. GitHub Actions runs the static, config guard, and unit layers on
 every push, while the full cluster suite runs locally because spinning up Ray inside kind exceeds
 standard CI runner comfort limits. One thing intentionally left out of automated assertions is
@@ -585,7 +585,7 @@ single-node kind, `bert-tiny`). The real GPU row comes from the AWS `g4dn.xlarge
 | Cost | `rkp cost` | CPU-hours, GB-hours, and USD per team from pod requests times duration, unit-tested |
 | Footprint | Peak node RAM (without page cache) | 6.9 GiB training, 7.01 GiB with monitoring, 6.84 GiB for full e2e suite (budget ~7 GiB) |
 | Getting started | Cluster up, train, serve, predict, and cost report | ~6 minutes after the one-time image build |
-| Tests | Unit and end-to-end | 110 unit tests plus 17 end-to-end tests in ~17 min |
+| Tests | Unit and end-to-end | 112 unit tests plus 17 end-to-end tests in ~17 min |
 
 ## Running it yourself
 
