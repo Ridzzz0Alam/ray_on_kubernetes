@@ -6,6 +6,27 @@ Long-term plan → [PLAN.md](PLAN.md). Design → [ARCHITECTURE.md](ARCHITECTURE
 
 ---
 
+## 2026-12-14: hardware wording, pre-publish secret scan
+
+**Done**
+- The owner reworded ARTICLE.md and BLOG.md to say "CPU-only local setup" instead of naming the laptop hardware.
+  Committed and pushed (`a125a2f`).
+- Pre-publish check: gitleaks v8.30.1 over all 73 commits and the working tree found no leaks. A manual check found no
+  key, kubeconfig or `.env` secrets, no AWS account ID and no public IPs. The only AWS IDs are a public AMI and the
+  deleted instance and security group. All 9 `aws-gpu-0*.jpg` screenshots are terminal or Ray dashboard captures,
+  with no AWS console and no account ID.
+
+**State:** the owner decided to publish this repo as it is (public, history kept). Nothing is running locally or on AWS.
+
+**Next step:** make the repo public, then publish BLOG.md. Later projects: one private + one public repo per project,
+plus a private "devkit" repo for the reused Prometheus/Grafana, kind and CI pieces.
+
+**Gotchas:** the author email is in every commit's metadata (owner is aware). README, ARCHITECTURE, PLAN, AGENTS and
+`docs/demos/*` still name the i7-7500U / 15 GB laptop, and `aws-gpu-09-teardown-clean.jpg`'s title bar says
+"laptop:", unlike the reworded article and blog.
+
+---
+
 ## 2026-12-05 (end of day): GPU story in ARTICLE.md, owner's article rewrite, BLOG.md
 
 **Done**
