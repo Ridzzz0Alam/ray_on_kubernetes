@@ -1,18 +1,18 @@
-# Building a Self-Service ML Platform on Kubernetes with Ray, on a Laptop
+# Building a Self-Service ML Platform on Kubernetes with Ray in a Local Setup
 
 > A hands-on case study of a working machine learning platform. Every phase is built, and every
-> local number in this article was measured on the same machine, a 2-core, 15 GB, no-GPU laptop.
+> local number in this article was measured on the same CPU-only local setup.
 
 ---
 
-Can you build a real, multi-team machine learning platform on Kubernetes using nothing more than an
-aging two-core laptop with 15 GB of RAM and no GPU?
+Can you build a real, multi-team machine learning platform on Kubernetes using nothing more than a
+CPU-only local setup with a strict resource budget and no GPU?
 
 Most people assume you need a big cloud cluster before you can practice real ML infrastructure. I
 wanted to test that assumption. I wanted distributed PyTorch training that survives crashing
 workers, model serving that scales up under traffic, strict isolation between teams, live Grafana
-dashboards, and per-team cost tracking. And I wanted the whole thing to run comfortably on my
-laptop, then prove it could move to a real cloud GPU without changing the platform code.
+dashboards, and per-team cost tracking. And I wanted the whole thing to run comfortably in a local
+setup, then prove it could move to a real cloud GPU without changing the platform code.
 
 The result is a small **self-service ML platform**. A team hands over a Python script and a few
 resource numbers through a simple command (`rkp submit ...`). The platform takes over from there.
@@ -62,13 +62,14 @@ numbers that it actually works.
 | Visibility and cost | Prometheus metrics, a Grafana dashboard, and a per-team cost report |
 | GPU awareness | Simulated GPU scheduling locally, plus a real cloud GPU run on AWS |
 
-The biggest constraint is the hardware itself, an Intel i7-7500U with 2 cores (4 threads), 15 GB of
-RAM, and no GPU. That single reality shaped almost every choice in the build.
+The biggest constraint is the local setup itself, a CPU-only machine with no GPU and a strict target
+budget of roughly 3 CPUs and 7 GiB of RAM. That single reality shaped almost every choice in the
+build.
 
 - **A single-node kind cluster.** There are no extra worker nodes to eat memory or complicate local
   setup.
-- **One Ray cluster at a time.** The laptop runs either training or serving, never both together,
-  unless a specific demo tests multi-tenancy with tiny clusters.
+- **One Ray cluster at a time.** The local setup runs either training or serving, never both
+  together, unless a specific demo tests multi-tenancy with tiny clusters.
 - **A tiny default model.** Training uses `prajjwal1/bert-tiny` (about 4 million parameters) so a
   full run finishes in a couple of minutes instead of hours. DistilBERT is included as an opt-in
   profile.
@@ -87,8 +88,9 @@ three small clusters at once in the GPU test). The target budget was 7 GiB.
 That breakdown reveals something surprising. The Ray head node is the single biggest memory consumer
 on the machine, heavier than both training workers combined. Even when no training runs on the head,
 it still holds the driver process, Ray's Global Control Store, the dashboard, and its background
-agents. That is a fixed tax you pay for every Ray cluster. On a laptop, spinning up a second job is
-not just loading one more model. It means paying another 1.4 to 2.8 GiB just for a second head node.
+agents. That is a fixed tax you pay for every Ray cluster. In a tight local setup, spinning up a
+second job is not just loading one more model. It means paying another 1.4 to 2.8 GiB just for a
+second head node.
 
 Measuring memory accurately also took care. Raw container memory numbers (like `docker stats`)
 include the Linux kernel's file cache, which grows whenever a job reads a dataset and can be freed
@@ -173,15 +175,16 @@ Here is what happens behind the scenes from start to finish.
    ConfigMap.
 
 Notice that the job spent about 40 seconds in `PENDING`. Almost all of that time is Kubernetes
-starting the head and worker pods on two CPU cores. That start-up wait is the price of giving every
-job its own isolated Ray cluster, and you pay it once per job rather than once per epoch.
+starting the head and worker pods in a resource-constrained local setup. That start-up wait is the
+price of giving every job its own isolated Ray cluster, and you pay it once per job rather than once
+per epoch.
 
 ## Distributed training and fault tolerance
 
 Next comes a real ML workload, fine-tuning a sentiment classifier on an Amazon reviews dataset
 (about 4,000 training examples and 1,000 evaluation examples). Ray Train's `TorchTrainer` splits the
 work across two workers using PyTorch's CPU `gloo` backend. Each worker runs
-`torch.set_num_threads(1)` so the two workers do not fight each other over two physical CPU cores.
+`torch.set_num_threads(1)` so the two workers do not oversubscribe the CPU and fight over threads.
 
 ```console
 $ make data      # once, downloads and tokenizes data so training pods never hit the network
@@ -198,7 +201,7 @@ $ rkp logs <id> | grep 'rank 0'
 ![Ray dashboard during training with head and 2 workers](docs/screenshots/phase-9/ray-dashboard-training-nodes.jpg)
 
 Looking at the Ray dashboard mid-run, both workers sit right at 97% CPU while the head coordinates
-the driver. Two physical cores, two saturated workers, and zero wasted capacity.
+the driver. Two workers, fully saturated, and zero wasted capacity.
 
 Breaking down a 2-minute-13-second run from registry timestamps and epoch logs shows exactly where
 the wall-clock time goes.
@@ -206,9 +209,9 @@ the wall-clock time goes.
 ![Where a training job's time goes](docs/diagrams/job-timing.svg)
 
 Roughly a quarter of the job goes to starting the Ray cluster before user code even begins. That is
-the classic trade-off of ephemeral clusters. On a laptop, paying 33 seconds of start-up buys total
-team isolation and zero idle memory between runs. On a busy production cluster full of short jobs,
-you would likely add warm pools or a shared cluster with per-team Ray namespaces.
+the classic trade-off of ephemeral clusters. In a local setup, paying 33 seconds of start-up buys
+total team isolation and zero idle memory between runs. On a busy production cluster full of short
+jobs, you would likely add warm pools or a shared cluster with per-team Ray namespaces.
 
 Real training jobs also need to survive crashes. The platform handles failures at two levels.
 
@@ -244,8 +247,8 @@ in the API before anything touches the cluster.
 gets an immediate `403` if it tries to view, read logs from, or cancel a `team-a` job. When the API
 runs inside Kubernetes, RBAC restricts its ServiceAccount strictly to `ray.io` resources inside
 `team-*` namespaces so even a compromised API could not touch system namespaces or secrets. One
-honest note about local development. On the laptop, the API runs on the host using the developer's
-kubeconfig, so those RBAC boundaries are verified directly in the test suite using
+honest note about local development. In the local setup, the API runs on the host using the
+developer's kubeconfig, so those RBAC boundaries are verified directly in the test suite using
 `kubectl auth can-i --as` checks.
 
 **Fairness.** Each team gets a hard `ResourceQuota` of 2 CPUs and 4 GiB of memory requests, sized so
@@ -293,8 +296,8 @@ takes the latest checkpoint from a succeeded training job and deploys it as a `R
 
 The deployment loads the checkpoint read-only and configures Ray Serve autoscaling with
 `min_replicas: 1`, `max_replicas: 3`, and `target_ongoing_requests: 2`. All replicas run inside one
-fixed 2-CPU worker pod so we avoid slow pod starts on the laptop, and the service counts against the
-team's quota just like any training job.
+fixed 2-CPU worker pod so we avoid slow pod starts in the local setup, and the service counts against
+the team's quota just like any training job.
 
 To test autoscaling, a load-testing script ramped traffic from 1 up to 20 concurrent clients and
 then stopped. Replicas scaled smoothly from **1 to 3** under load and scaled **back down to 1**
@@ -362,9 +365,9 @@ total                       0.089      0.204     0.0025 USD
 The billing math is unit-tested directly against fixed registry rows so the numbers shown to teams
 always match what the tests verify.
 
-**GPU awareness** starts honestly on the laptop. There is no physical GPU, so the cluster patches
-the node to advertise one simulated GPU (`example.com/gpu: 1`), the exact mechanism a real NVIDIA
-device plugin uses. Asking for `gpus: 1` adds a dedicated `gpu-sim` worker group that claims that
+**GPU awareness** starts honestly in the local setup. There is no physical GPU, so the cluster
+patches the node to advertise one simulated GPU (`example.com/gpu: 1`), the exact mechanism a real
+NVIDIA device plugin uses. Asking for `gpus: 1` adds a dedicated `gpu-sim` worker group that claims that
 resource and advertises `{"sim_gpu": 1}` inside Ray.
 
 Even though the chip is fake, the Kubernetes scheduling behavior is 100% real. Each team's quota
@@ -462,12 +465,12 @@ real hardware with zero platform code changes.
 **The same `bert-tiny` job on the T4.** Submitted with the same `rkp submit` command, requesting
 zero CPU workers and one GPU worker. Ray schedules `{'CPU': 1, 'GPU': 1}`, PyTorch prints
 `Moving model to device: cuda:0`, and the two epochs finish in **2.2s and 1.5s**, down from 33.8s
-and 35.4s on the laptop's two CPU cores. Accuracy lands at 85.0% versus 85.3% on CPU (same model
+and 35.4s in the local setup's CPU run. Accuracy lands at 85.0% versus 85.3% on CPU (same model
 and dataset, one worker instead of two).
 
 Look closely at the end-to-end time, though. Submit to `SUCCEEDED` took **112 seconds**, compared to
-2m13s to 2m27s on the laptop. Even though each epoch ran roughly 20 times faster, `bert-tiny` is so
-small that cluster startup, driver launch, and model loading still dominate total wall time. A GPU
+2m13s to 2m27s in the local setup. Even though each epoch ran roughly 20 times faster, `bert-tiny` is
+so small that cluster startup, driver launch, and model loading still dominate total wall time. A GPU
 only earns its keep when you give it real work to chew on, which brings us to the second job.
 
 ![nvidia-smi during training](docs/screenshots/phase-8/aws-gpu-06-nvidia-smi-training.jpg)
@@ -496,7 +499,7 @@ Phase 2 to avoid KubeRay's shell-parsing quirks.
 ![DistilBERT on the T4](docs/screenshots/phase-8/aws-gpu-08-distilbert-job-t4.jpg)
 
 **DistilBERT finishes in 43 seconds.** One epoch hit **92.5% accuracy** and finished in 156 seconds
-end-to-end. On the laptop's two CPU cores, DistilBERT is too slow for fast iteration. Jumping from
+end-to-end. In a CPU-only local setup, DistilBERT is too slow for fast iteration. Jumping from
 85.3% to 92.5% accuracy on the exact same 1,000 held-out reviews shows the real value of a GPU. It
 is not just about shaving seconds off a tiny model. It makes stronger models practical.
 
@@ -508,7 +511,7 @@ verified that zero tagged instances, volumes, security groups, or keys remained 
 
 ### The result and the bill
 
-| Metric | Laptop (kind, 2 CPU workers) | AWS g4dn.xlarge (k3s, 1x T4) |
+| Metric | Local setup (kind, 2 CPU workers) | AWS g4dn.xlarge (k3s, 1x T4) |
 |---|---|---|
 | bert-tiny, time per epoch | 33.8s / 35.4s | **2.2s / 1.5s** |
 | bert-tiny, accuracy | 85.3% | 85.0% |
@@ -529,7 +532,7 @@ fixes needed during the session were disk and build-cache tweaks in the bootstra
 | **API in front of K8s** | Give teams direct `kubectl` access | Enforces team scoping, hides Kubernetes YAML, and keeps job history |
 | **SQLite registry** | Read state from Kubernetes objects only | Finished resources get deleted, while queue time and cost need permanent timestamps |
 | **hostPath checkpoints** | MinIO or S3 | Equivalent on a single node and saves ~500 MB of RAM, whereas production would use S3 or GCS |
-| **`bert-tiny` default** | DistilBERT | Keeps platform iteration under 10 minutes on 2 CPU cores while proving the same mechanics |
+| **`bert-tiny` default** | DistilBERT | Keeps platform iteration under 10 minutes in a CPU-only local setup while proving the same mechanics |
 | **Pinned everything** | Floating `latest` tags | Guarantees reproducible builds, enforced by a test that fails on any unpinned version |
 
 None of these choices are free. Ephemeral clusters add 30 to 40 seconds of start-up overhead to
@@ -559,13 +562,13 @@ In total, there are 112 unit tests that run without a cluster and 17 end-to-end 
 against kind in about 17 minutes. GitHub Actions runs the static, config guard, and unit layers on
 every push, while the full cluster suite runs locally because spinning up Ray inside kind exceeds
 standard CI runner comfort limits. One thing intentionally left out of automated assertions is
-hard latency thresholds. Asserting fixed millisecond limits on a busy two-core laptop would test the
-laptop rather than the platform.
+hard latency thresholds. Asserting fixed millisecond limits on a busy local machine would test the
+machine rather than the platform.
 
 ## Results
 
-All local numbers below were measured on the dev laptop (2 cores / 4 threads, 15 GB RAM, no GPU,
-single-node kind, `bert-tiny`). The real GPU row comes from the AWS `g4dn.xlarge` session
+All local numbers below were measured on the CPU-only local setup (single-node kind, no GPU,
+`bert-tiny`). The real GPU row comes from the AWS `g4dn.xlarge` session
 ([recorded run](docs/demos/cloud-gpu.md#recorded-run-2026-12-05)).
 
 | Area | Measure | Result |
@@ -687,7 +690,7 @@ accurate.
 
 ## What production would change
 
-Every shortcut taken for the laptop is intentional and has a clear production replacement.
+Every shortcut taken for the local setup is intentional and has a clear production replacement.
 
 - **S3 or GCS checkpoints.** A `hostPath` directory only behaves like shared storage on a single
   node and would break silently across multiple nodes.
