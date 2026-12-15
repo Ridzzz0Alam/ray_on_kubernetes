@@ -3,8 +3,7 @@
 [![ci](https://github.com/Ridzzz0Alam/ray_on_kubernetes/actions/workflows/ci.yml/badge.svg)](https://github.com/Ridzzz0Alam/ray_on_kubernetes/actions/workflows/ci.yml)
 
 > **Case study of a working platform.** All the build phases are done, and every number here was measured on the
-> dev laptop. Design detail: [ARCHITECTURE.md](ARCHITECTURE.md) · plan and decision log: [PLAN.md](PLAN.md) ·
-> session log: [PROGRESS.md](PROGRESS.md).
+> dev laptop. Design detail: [ARCHITECTURE.md](ARCHITECTURE.md) · plan and decision log: [PLAN.md](PLAN.md).
 
 ## TL;DR
 

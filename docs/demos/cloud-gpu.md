@@ -87,8 +87,7 @@ time, and `kubectl --context default describe node | grep -A3 nvidia.com/gpu`. S
 scripts/cloud/down.sh     # must end with "clean"
 ```
 
-Then report what was created and confirm it was deleted (AGENTS.md §4), and add the numbers to PLAN.md and
-PROGRESS.md.
+Then report what was created and confirm it was deleted (AGENTS.md §4), and add the numbers to PLAN.md.
 
 ## Recorded run (2026-12-05)
 
